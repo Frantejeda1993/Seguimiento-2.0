@@ -30,6 +30,11 @@ scope.onmessage = (ev: MessageEvent<Request>) => {
       case 'dashboard':
         reply({ id: req.id, ok: true, value: engine.dashboard(req.marcas) })
         break
+      case 'exportTop': {
+        const bytes = engine.exportTop(req.marcas)
+        reply({ id: req.id, ok: true, value: bytes }, [bytes.buffer])
+        break
+      }
       case 'drivers':
         reply({ id: req.id, ok: true, value: engine.drivers(req.request) })
         break

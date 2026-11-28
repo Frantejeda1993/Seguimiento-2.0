@@ -18,15 +18,17 @@ import { Dashboard } from './ui/Dashboard'
 import { Historico } from './ui/Historico'
 import { Seguimiento } from './ui/Seguimiento'
 import { Login, NotAuthorized } from './ui/Login'
+import { Icon, type IconName } from './ui/Icon'
+import { useTheme } from './ui/theme'
 
 type Tab = 'carga' | 'pedido' | 'dashboard' | 'clientes' | 'zonas'
 
-const TABS: { id: Tab; label: string; ready: boolean }[] = [
-  { id: 'carga', label: 'Carga de datos', ready: true },
-  { id: 'pedido', label: 'Pedido', ready: true },
-  { id: 'dashboard', label: 'Dashboard', ready: true },
-  { id: 'clientes', label: 'Clientes', ready: true },
-  { id: 'zonas', label: 'Zonas', ready: true },
+const TABS: { id: Tab; label: string; corto: string; icon: IconName }[] = [
+  { id: 'carga', label: 'Carga de datos', corto: 'Carga', icon: 'upload' },
+  { id: 'pedido', label: 'Pedido', corto: 'Pedido', icon: 'clipboard' },
+  { id: 'dashboard', label: 'Dashboard', corto: 'Panel', icon: 'dashboard' },
+  { id: 'clientes', label: 'Clientes', corto: 'Clientes', icon: 'users' },
+  { id: 'zonas', label: 'Zonas', corto: 'Zonas', icon: 'mapPin' },
 ]
 
 /** Estado que se recuerda entre sesiones en este navegador. */
@@ -83,6 +85,7 @@ export default function App() {
 
 function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void }) {
   const client = getEngineClient()
+  const [theme, toggleTheme] = useTheme()
   const [tab, setTab] = useState<Tab>('carga')
   const [files, setFiles] = useState<ParsedFile[]>([])
   const [assignment, setAssignment] = useState<Partial<Record<FileKind, string>>>({})
@@ -337,21 +340,42 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
 
   return (
     <div className="app">
-      <header className="topbar">
+      <aside className="sidebar">
         <div className="brand">
-          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={22} height={22} />
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={24} height={24} />
           <span>Seguimiento</span>
         </div>
-        <nav className="tabs" aria-label="Secciones">
-          {TABS.map((t) => (
-            <button key={t.id} type="button" className={tab === t.id ? 'on' : ''}
-              disabled={!t.ready || (t.id !== 'carga' && !result)}
-              title={!t.ready ? 'Próximamente' : t.id !== 'carga' && !result ? 'Primero carga los datos y calcula' : undefined}
-              onClick={() => setTab(t.id)}>
-              {t.label}{!t.ready && <span className="soon">pronto</span>}
-            </button>
-          ))}
+        <nav className="nav" aria-label="Secciones">
+          {TABS.map((t) => {
+            const bloqueada = t.id !== 'carga' && !result
+            return (
+              <button key={t.id} type="button" aria-current={tab === t.id ? 'page' : undefined}
+                disabled={bloqueada} title={bloqueada ? 'Primero carga los datos y calcula' : t.label}
+                onClick={() => setTab(t.id)}>
+                <Icon name={t.icon} size={20} />
+                <span className="nav-largo">{t.label}</span>
+                <span className="nav-corto">{t.corto}</span>
+              </button>
+            )
+          })}
         </nav>
+        <div className="sidebar-foot">
+          <button type="button" onClick={toggleTheme} title={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}>
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} /><span>{theme === 'dark' ? 'Tema claro' : 'Tema oscuro'}</span>
+          </button>
+          <span className="user" title={email}>{email}</span>
+          <button type="button" onClick={onSignOut}><Icon name="logOut" size={18} /><span>Salir</span></button>
+        </div>
+      </aside>
+      <div className="content">
+      <header className="topbar">
+        <h1 className="page-title">{TABS.find((t) => t.id === tab)?.label}</h1>
+        <div className="topbar-user">
+          <button type="button" className="icon" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}>
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
+          </button>
+          <button type="button" className="icon" onClick={onSignOut} aria-label="Salir"><Icon name="logOut" size={18} /></button>
+        </div>
         <div className="context">
           <label title="Fecha de cálculo: la previsión usa los meses cerrados anteriores a esta fecha">
             Fecha
@@ -369,15 +393,13 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
             <input type="checkbox" checked={seasonal} onChange={(e) => setSeasonal(e.target.checked)} />
             Temporada
           </label>
-          <span className="user" title={email}>{email.split('@')[0]}</span>
-          <button type="button" className="link" onClick={onSignOut}>Salir</button>
         </div>
       </header>
 
       {error && (
         <div className="banner error" role="alert">
           {error}
-          <button type="button" className="icon" onClick={() => setError(null)} aria-label="Cerrar aviso">✕</button>
+          <button type="button" className="icon" onClick={() => setError(null)} aria-label="Cerrar aviso"><Icon name="x" /></button>
         </div>
       )}
       {result && result.compras.invalidMarginRows > 0 && tab === 'pedido' && (
@@ -442,6 +464,7 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
           <span>Sin datos cargados</span>
         )}
       </footer>
+      </div>
     </div>
   )
 }

@@ -227,6 +227,20 @@ export class Engine {
     return buildDashboard(this.datasets.ventas, this.last.compras.rows, this.last.compras.cutoff, marcas)
   }
 
+  /** Top 20 de los últimos 12 meses (por unidades y por importe) en Excel, con el filtro de marca. */
+  exportTop(marcas: string[]): Uint8Array {
+    const { top } = this.dashboard(marcas)
+    const columns: XlsxColumn[] = [
+      { header: 'Puesto', format: 'int' }, { header: 'SKU', width: 16 }, { header: 'Descripción', width: 44 },
+      { header: 'Marca', width: 22 }, { header: 'Unidades', format: 'int' }, { header: 'Importe', format: 'eur' },
+    ]
+    const rows = (list: typeof top.unidades) => list.map((t, i) => [i + 1, t.sku, t.descripcion, t.marca, t.unidades, t.importe])
+    return writeXlsx([
+      { name: 'Top unidades', columns, rows: rows(top.unidades) },
+      { name: 'Top importe', columns, rows: rows(top.importe) },
+    ])
+  }
+
   /** Artículos que más suben y bajan en el año de los clientes o zonas elegidos. */
   drivers(req: DriversRequest): Drivers {
     if (!this.last || !this.datasets) throw new Error('Primero hay que calcular')

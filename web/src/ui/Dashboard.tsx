@@ -21,6 +21,23 @@ export function Dashboard({ client, base, marcas, rows, edits }: {
   const [data, setData] = useState(base)
   const [medida, setMedida] = useState<'importe' | 'unidades'>('importe')
   const [error, setError] = useState<string | null>(null)
+  const [exportando, setExportando] = useState(false)
+  const descargarTop = async () => {
+    setExportando(true)
+    try {
+      const bytes = await client.exportTop(sel)
+      const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `top20_${fmtPeriod(base.cutoff).replace(' ', '_')}.xlsx`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setExportando(false)
+    }
+  }
 
   useEffect(() => {
     if (!sel.length) {
@@ -143,7 +160,12 @@ export function Dashboard({ client, base, marcas, rows, edits }: {
           </div>
         </div>
 
-        <h3>Artículos más vendidos · {corto(c - 11)} – {corto(c)}</h3>
+        <div className="section-head">
+          <h3>Artículos más vendidos · {corto(c - 11)} – {corto(c)}</h3>
+          <button type="button" disabled={exportando} onClick={() => void descargarTop()}>
+            {exportando ? 'Generando…' : 'Descargar top 20 (Excel)'}
+          </button>
+        </div>
         <div className="grid-2">
           <TopTable title="Por unidades" rows={d.top.unidades} />
           <TopTable title="Por importe" rows={d.top.importe} />

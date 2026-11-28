@@ -1,5 +1,6 @@
 /** Filtro de marcas con buscador (mismo comportamiento que en la pantalla de pedido). */
 import { useMemo, useState } from 'react'
+import { Icon } from './Icon'
 
 const norm = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 
@@ -11,7 +12,7 @@ export function MarcaFilter({ marcas, value, onChange }: { marcas: string[]; val
   return (
     <div className="pop">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        Marcas{value.length ? ` (${value.length})` : ': todas'} ▾
+        Marcas{value.length ? ` (${value.length})` : ': todas'} <Icon name="chevronDown" size={14} />
       </button>
       {open && (
         <div className="pop-panel" role="dialog" aria-label="Filtrar por marca">

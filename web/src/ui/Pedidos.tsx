@@ -6,6 +6,7 @@ import { fmtDec, fmtDec2, fmtEur, fmtInt, fmtPct, fmtPeriod } from './format'
 
 const fmtFecha = (iso: string) => iso.split('-').reverse().join('/')
 import { VirtualTable, type Column } from './VirtualTable'
+import { Icon } from './Icon'
 const ORIGEN = { Artículo: 'del artículo', Marca: 'de la marca', Empresa: 'de toda la empresa' } as const
 
 export interface Edits {
@@ -191,7 +192,7 @@ export function Pedidos(p: Props) {
         </div>
         <div className="pop">
           <button type="button" onClick={() => setShowMarcas((v) => !v)} aria-expanded={showMarcas}>
-            Marcas{marcasSel.length ? ` (${marcasSel.length})` : ''} ▾
+            Marcas{marcasSel.length ? ` (${marcasSel.length})` : ''} <Icon name="chevronDown" size={14} />
           </button>
           {showMarcas && (
             <div className="pop-panel" role="dialog" aria-label="Filtrar por marca">
@@ -235,7 +236,7 @@ export function Pedidos(p: Props) {
         <div className="pop">
           <button type="button" onClick={() => setShowHorizon((v) => !v)} aria-expanded={showHorizon}
             title="Meses de compra específicos por marca (plazo del proveedor + revisión)">
-            Meses por marca{marcaHorizons.length ? ` (${marcaHorizons.length})` : ''} ▾
+            Meses por marca{marcaHorizons.length ? ` (${marcaHorizons.length})` : ''} <Icon name="chevronDown" size={14} />
           </button>
           {showHorizon && (
             <HorizonPanel marcas={p.marcas} value={p.horizonByMarca} global={p.horizonMonths}
@@ -338,7 +339,7 @@ function Detail({ r, final, nota, onNota, onClose, cutoff, rows, modo, onModo, r
           <h3>{r.descripcion ?? '—'}</h3>
           <div className="muted small">{r.marca ?? 'Sin marca'}{r.estado ? ` · ${r.estado}` : ''}</div>
         </div>
-        <button type="button" className="icon" onClick={onClose} aria-label="Cerrar detalle">✕</button>
+        <button type="button" className="icon" onClick={onClose} aria-label="Cerrar detalle"><Icon name="x" /></button>
       </header>
       {r.alerta && <AlertChip a={r.alerta} />}
       <p className="motivo">{r.motivo}</p>

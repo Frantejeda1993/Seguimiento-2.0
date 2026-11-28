@@ -56,6 +56,10 @@ export class EngineClient {
     return this.call('dashboard', { marcas }) as Promise<Dashboard>
   }
 
+  exportTop(marcas: string[]): Promise<Uint8Array> {
+    return this.call('exportTop', { marcas }) as Promise<Uint8Array>
+  }
+
   drivers(request: DriversRequest): Promise<Drivers> {
     return this.call('drivers', { request }) as Promise<Drivers>
   }

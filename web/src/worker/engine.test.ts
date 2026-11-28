@@ -59,6 +59,12 @@ describe('Engine', () => {
     expect(strFromU8(unzipSync(bytes)['xl/workbook.xml'])).toMatch(/Pedido[\s\S]*Clientes[\s\S]*Zonas/)
   })
 
+  it('top 20 en Excel con dos hojas', () => {
+    const z = unzipSync(engine.exportTop([]))
+    expect(strFromU8(z['xl/workbook.xml'])).toMatch(/Top unidades[\s\S]*Top importe/)
+    expect(readXlsx(engine.exportTop(['MARCA2'])).rows.map((r) => r['SKU'])).toEqual(['B'])
+  })
+
   it('dashboard y artículos que suben o bajan por cliente', () => {
     expect(engine.dashboard(['MARCA1']).mes.actual.importe).toBe(200)
     const d = engine.drivers({ tipo: 'cliente', ids: ['1'] })
