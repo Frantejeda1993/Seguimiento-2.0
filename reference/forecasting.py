@@ -46,10 +46,12 @@ def forecast_sku(monthly, cfg=ForecastConfig()):
     young=n<cfg.young_months
     if reactivado and (n<3 or ms<3): out['patron']=PATRON_LABELS['ESPORADICO']; return out
     if young and n<=2:
-        lvl=s.mean(); out.update(patron=PATRON_LABELS['NUEVO'],nivel=lvl,demanda_H=lvl*min(H,1.)); return out
+        # Con 1-2 meses de historia sólo se cubren tantos meses como se han observado,
+        # para no comprar de más por un pico de lanzamiento. Con 3+ meses se usa H completo.
+        lvl=s.mean(); out.update(patron=PATRON_LABELS['NUEVO'],nivel=lvl,demanda_H=lvl*min(H,float(n))); return out
     if ms<cfg.min_sales_months: out['patron']=PATRON_LABELS['ESPORADICO']; return out
     if n>=cfg.young_months:
-        med=np.median(s); mad=1.4826*np.median(np.abs(s-med)); cap=med+cfg.winsor_k*max(mad,np.sqrt(med))
+        med=np.median(s); mad=1.4826*np.median(np.abs(s-med)); cap=med+cfg.winsor_k*max(mad,np.sqrt(max(med,0.)))  # med<0 si hay devoluciones
         if (s[-3:]>cap).sum()<2:s=np.minimum(s,cap)
     l=s[-cfg.wma_months:]; k=len(l); w=np.arange(1,k+1); wma=(l*w).sum()/w.sum(); lag=(w*(k-1-np.arange(k))).sum()/w.sum(); b=0.
     if k>=cfg.wma_months and l.var()>0:

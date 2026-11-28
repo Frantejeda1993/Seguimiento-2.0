@@ -52,22 +52,29 @@ def test_aggregate_stock_keeps_first_non_empty_situacion():
     assert len(out) == 1 and out.loc[0, 'Situación'] == 'D - DESCATALOGADO'
 
 
-def test_margin_scale_is_normalized_per_row():
-    # B tiene una fila en escala 0-100; no debe afectar al margen de A.
-    im, c = _run(_ventas({'A': [0.3] * 10, 'B': [0.3] * 9 + [30]}),
+def test_margin_percent_file_keeps_small_margins_and_drops_outliers():
+    # Como el fichero real: margen en % (30 = 30%), con márgenes reales < 1%
+    # y un valor imposible por un importe casi nulo.
+    im, c = _run(_ventas({'A': [30] * 10, 'B': [0.8] * 9 + [-10_290_000]}),
                  _stock([{'Artículo': 'A'}, {'Artículo': 'B'}]))
-    assert c.loc['A', 'Margen'] == pytest.approx(0.3)
-    assert c.loc['B', 'Margen'] == pytest.approx(0.3)
+    assert c.loc['A', 'Margen'] == pytest.approx(0.30)
+    assert c.loc['B', 'Margen'] == pytest.approx(0.008)  # 0,8%, no 80%
+    assert im.invalid_margin_rows == 1
     # 20 uds pedidas x 20 €/ud de venta x 30% = 120 €
     assert c.loc['A', 'MARGEN PEDIDO'] == pytest.approx(120)
-    assert im.mixed_margin_scale is True
+
+
+def test_margin_fraction_file():
+    _, c = _run(_ventas({'A': [0.3] * 10}), _stock([{'Artículo': 'A'}]))
+    assert c.loc['A', 'Margen'] == pytest.approx(0.3)
 
 
 def test_normalize_margin():
-    m, mixed = normalize_margin(pd.Series([25, -10, 0, 0.4]))
-    assert list(m) == pytest.approx([0.25, -0.10, 0.0, 0.4])
-    assert mixed is True
-    assert normalize_margin(pd.Series([25, 30]))[1] is False
+    m, invalid = normalize_margin(pd.Series([25, -10, 0, 0.4, 37433, None]))
+    assert list(m[:4]) == pytest.approx([0.25, -0.10, 0.0, 0.004])
+    assert m[4:].isna().all() and invalid == 1
+    m, invalid = normalize_margin(pd.Series([0.25, 0.3, -0.1]))
+    assert list(m) == pytest.approx([0.25, 0.3, -0.1]) and invalid == 0
 
 
 def test_descatalogado_never_orders_and_flags_faltante():

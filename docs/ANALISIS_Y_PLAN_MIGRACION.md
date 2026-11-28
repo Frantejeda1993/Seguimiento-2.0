@@ -218,11 +218,47 @@ Estructura de repo propuesta:
 |---|---|---|---|
 | — | Lenguaje | **TypeScript** en un repo nuevo (`Seguimiento-2.0`). La app actual no se toca. | ✅ |
 | 1 | Stock de seguridad | **Eliminado.** El pedido es `max(0, demanda H − disponible teórico)`. | ✅ Hecho en `reference/` |
-| 2 | Stock por almacén | Hay varias filas por artículo: **se suman.** | ✅ Hecho en `reference/` |
-| — | Escala del margen | Se normaliza fila a fila y se avisa si el fichero mezcla escalas. | ✅ Hecho en `reference/` |
-| 3 | Productos nuevos | Propuesta: prever `min(H, meses con historia)`. Con 2 meses de datos se cubren como máximo 2 meses, y siempre con alerta REVISAR. | ⏳ Pendiente de confirmar |
-| 4 | PEDIDO ACTUAL | Propuesta: eliminar el código muerto. La comparación durante la transición se hará entre la app actual y la nueva. | ⏳ Pendiente de confirmar |
-| 5 | Volumen | Se medirá con ficheros reales en `data/` (no se suben al repo). | ⏳ Faltan ficheros |
-| 6 | Acceso | Usuario y contraseña con **email de empresa** (Firebase Auth email/contraseña). Alta de usuarios cerrada: solo el administrador crea cuentas. Reglas limitadas al dominio y a una lista blanca. | ✅ (falta el dominio) |
+| 2 | Stock por almacén | Las filas repetidas de un artículo **se suman**. En los ejemplos, la Consulta de Stock tiene 1 almacén y ninguna fila repetida; el Listado de Inventario tiene 21 almacenes, que ya se sumaban. | ✅ Hecho en `reference/` |
+| — | Escala del margen | La escala se decide para la columna entera con la mediana (el fichero real viene en %: mediana 25,56). Los márgenes fuera de ±100 % (797 filas, 17.430 € de 30,9 M€) se excluyen de las medias y se avisa. | ✅ Hecho en `reference/` |
+| 3 | Productos nuevos | Con 1–2 meses de historia se prevé `min(H, meses de historia)`; con 3 o más, el horizonte completo. Siempre con alerta REVISAR. | ✅ Hecho en `reference/` |
+| 4 | PEDIDO ACTUAL | **Eliminado** (código muerto). La comparación durante la transición se hará entre la app actual y la nueva. | ✅ Hecho en `reference/` |
+| 5 | Volumen | Ventas: 135.577 filas (ene 2025 – nov 2026, ~5.900/mes), 15.424 SKUs vendidos, 1.619 clientes, 15 zonas. Stock: 53.169 artículos. En Python, leer los Excel tarda 27 s y el cálculo 4,4 s. | ✅ Medido |
+| 6 | Acceso | Usuario y contraseña con email **@athenaiberica.es** (Firebase Auth email/contraseña). Alta de usuarios cerrada: solo el administrador crea cuentas. Reglas limitadas al dominio y a una lista blanca. | ✅ |
 | 7 | Histórico | **Compartido** entre usuarios, en Firestore. | ✅ |
 | 8 | Repositorio | **Público.** GitHub Pages en el plan gratuito. | ✅ |
+
+---
+
+## 8. Histórico de ventas por meses (carga incremental)
+
+**Problema:** exportar "1 - Estadística de ventas" con 2 años desde el ERP tarda mucho, y leer ese Excel también (10 MB, 135.577 filas).
+
+**Idea:** los meses cerrados ya no cambian, así que se guardan **una vez** en Firestore. En el día a día solo se exporta el periodo reciente.
+
+### Datos medidos con el fichero real
+
+- Cada mes ocupa entre 80 y 152 KB comprimido (gzip), y los 23 meses juntos 2,77 MB.
+- Un mes cabe holgadamente en **un documento** de Firestore (límite de 1 MB).
+- `Fecha Factura` está en todas las filas y coincide siempre con `Mes Factura`, así que sirve de clave fiable.
+
+### Diseño
+
+```
+Firestore
+├── ventas_meses/{AAAA-MM}         ← un documento por mes
+│     rows:       columnas comprimidas (gzip + base64)
+│     filas, importe_total, unidades_total   ← para validar y comparar
+│     hash, subido_por, subido_en, fichero_origen
+└── ventas_meses_indice/actual     ← lista de meses + hash (1 lectura)
+```
+
+1. **Primera carga (una sola vez):** se sube el fichero completo de 2 años. La app lo divide por meses y guarda los meses cerrados.
+2. **Día a día** (confirmado: el ERP permite exportar por rango de fechas): se exporta solo **desde el día 1 del mes anterior hasta hoy**, unas 11.000 filas: rápido de exportar y de leer. La app:
+   - sustituye el **mes en curso** y el **mes anterior**, para recoger facturas o abonos tardíos;
+   - en cualquier mes más antiguo que venga en el fichero, compara importe y unidades con lo guardado y **pide confirmación** antes de reemplazar, mostrando la diferencia;
+   - avisa si falta algún mes ("no hay datos de mayo 2025").
+3. **Al abrir la app:** lee el índice (1 lectura) y descarga solo los meses que el navegador no tenga ya en IndexedDB o cuyo hash haya cambiado. Después de la primera vez se descargan 1 o 2 meses.
+4. **Retención:** 36 meses. El forecast necesita 12, y las comparativas con el año anterior, 24.
+5. **Coste:** unas 25 lecturas en la primera sesión y 2 o 3 después. Muy por debajo del plan gratuito de Firestore (50.000 lecturas/día y 1 GiB).
+
+La misma idea puede aplicarse más adelante a Recepciones. Stock e Inventario son fotos del momento y se suben enteros (ya son rápidos: 1 a 5 MB).

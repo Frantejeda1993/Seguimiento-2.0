@@ -1,0 +1,331 @@
+/**
+ * Recomendación de compras por SKU. Port de `InventoryManager.calculate_compras`.
+ */
+import type { Datasets, StockRow, Venta } from './columns'
+import {
+  buildMotivo, calcularPedido, defaultForecastConfig, forecastSku, isDescatalogadoOObsoleto, PATRON_LABELS,
+  tendenciaLabel, type Forecast,
+} from './forecast'
+import { KahanAcc, median } from './num'
+import { parseDate, period, periodOfDate, type Period } from './periods'
+
+export type Alerta = '' | 'FALTANTE_DO' | 'LIQUIDACION' | 'REVISAR'
+
+export interface CompraRow {
+  sku: string
+  marca: string | null
+  descripcion: string | null
+  estado: string
+  stock: number
+  cartera: number
+  reservas: number
+  pendienteServir: number
+  pendienteRecibir: number
+  disponibleTeorico: number
+  stockUnidadesValor: number
+  stockValor: number
+  precioCompra: number
+  margen: number
+  precioVentaMedio: number
+  mesesActivos: number
+  mesesConVenta12M: number
+  demanda12M: number
+  demandaPrevista: number
+  demandaMensual: number
+  tendenciaPct: number
+  tendencia: string
+  patron: string
+  pedido: number
+  necesidad: number
+  /** null cuando no hay demanda prevista (pandas: NaN). */
+  mesesStock: number | null
+  valorPedido: number
+  margenPedido: number
+  alerta: Alerta
+  motivo: string
+  /** Unidades vendidas por año natural: [año-2, año-1, año actual]. */
+  ventasAnio: [number, number, number]
+  /** Serie mensual de unidades (últimos 12 meses cerrados) para gráficos. */
+  serie12: number[]
+}
+
+export interface ComprasResult {
+  rows: CompraRow[]
+  /** Último mes cerrado usado para la previsión. */
+  cutoff: Period
+  /** Filas de ventas con margen imposible excluidas de las medias. */
+  invalidMarginRows: number
+  horizonMonths: number
+  year: number
+}
+
+/** Margen a fracción; escala decidida por la mediana; fuera de ±100% → NaN. */
+export function normalizeMargin(values: number[]): { values: number[]; invalid: number } {
+  const nonzero = values.filter((m) => !Number.isNaN(m) && m !== 0).map(Math.abs)
+  const percent = nonzero.length > 0 && median(nonzero) > 1
+  let invalid = 0
+  const out = values.map((m) => {
+    const f = percent ? m / 100 : m
+    if (Math.abs(f) > 1) {
+      invalid++
+      return NaN
+    }
+    return f
+  })
+  return { values: out, invalid }
+}
+
+interface AggStock {
+  stock: number
+  cartera: number
+  reservas: number
+  pendCompra: number
+  pendFabricacion: number
+  transito: number
+  totalPendiente: number
+  situacion: string | null
+}
+
+/** Una fila por artículo sumando almacenes (`aggregate_stock`). */
+export function aggregateStock(rows: StockRow[]): Map<string, AggStock> {
+  const m = new Map<string, AggStock>()
+  for (const r of rows) {
+    let a = m.get(r.articulo)
+    if (!a) {
+      a = { stock: 0, cartera: 0, reservas: 0, pendCompra: 0, pendFabricacion: 0, transito: 0, totalPendiente: 0, situacion: null }
+      m.set(r.articulo, a)
+    }
+    a.stock += r.stock
+    a.cartera += r.cartera
+    a.reservas += r.reservas
+    a.pendCompra += r.pendCompra
+    a.pendFabricacion += r.pendFabricacion
+    a.transito += r.transito
+    a.totalPendiente += r.totalPendiente ?? 0
+    if (a.situacion === null && r.situacion !== null && r.situacion.trim() !== '') a.situacion = r.situacion
+  }
+  return m
+}
+
+class Group {
+  private m = new Map<string, KahanAcc>()
+  add(k: string, v: number) {
+    let a = this.m.get(k)
+    if (!a) this.m.set(k, (a = new KahanAcc()))
+    a.add(v)
+  }
+  get(k: string): number | undefined {
+    return this.m.get(k)?.sum
+  }
+}
+
+/** Media ponderada por SKU; filas con valor NaN no pesan. NaN si el peso total es 0. */
+function weighted<T extends Venta>(rows: T[], value: (v: T) => number, weight: (v: T) => number): Map<string, number> {
+  const num = new Group()
+  const den = new Group()
+  const keys = new Set<string>()
+  for (const r of rows) {
+    const x = value(r)
+    const w = Number.isNaN(x) ? 0 : weight(r)
+    keys.add(r.articulo)
+    if (!Number.isNaN(x)) num.add(r.articulo, x * w)
+    else num.add(r.articulo, 0)
+    den.add(r.articulo, w)
+  }
+  const out = new Map<string, number>()
+  for (const k of keys) {
+    const d = den.get(k) ?? 0
+    out.set(k, d === 0 ? NaN : (num.get(k) ?? 0) / d)
+  }
+  return out
+}
+
+/** Media simple por SKU ignorando NaN (pandas `groupby().mean()`). */
+function meanBy<T extends Venta>(rows: T[], value: (v: T) => number): Map<string, number> {
+  const s = new Group()
+  const n = new Map<string, number>()
+  const keys = new Set<string>()
+  for (const r of rows) {
+    keys.add(r.articulo)
+    const x = value(r)
+    if (Number.isNaN(x)) continue
+    s.add(r.articulo, x)
+    n.set(r.articulo, (n.get(r.articulo) ?? 0) + 1)
+  }
+  const out = new Map<string, number>()
+  for (const k of keys) out.set(k, n.get(k) ? (s.get(k) ?? 0) / n.get(k)! : NaN)
+  return out
+}
+
+const fillNaN = (v: number | undefined, fallback: number): number =>
+  v === undefined || Number.isNaN(v) ? fallback : v
+
+export interface ComprasOptions {
+  horizonMonths: number
+  today: Date
+}
+
+export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasResult {
+  const H = opts.horizonMonths
+  const todayP = periodOfDate(opts.today)
+  const year = opts.today.getFullYear()
+  const { values: margins, invalid } = normalizeMargin(ds.ventas.map((v) => v.margenRaw))
+  const ventas = ds.ventas.map((v, i) => ({ ...v, margen: margins[i], p: period(v.anio, v.mes) }))
+  const stockAgg = aggregateStock(ds.stock)
+
+  // SKUs: unión ordenada de ventas y stock.
+  const skus = [...new Set([...ventas.map((v) => v.articulo), ...stockAgg.keys()])].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  )
+
+  // Marca y descripción: primer valor no vacío en ventas.
+  const marca = new Map<string, string>()
+  const descripcion = new Map<string, string>()
+  for (const v of ventas) {
+    if (v.marca !== null && !marca.has(v.articulo)) marca.set(v.articulo, v.marca)
+    if (v.descripcion !== null && !descripcion.has(v.articulo)) descripcion.set(v.articulo, v.descripcion)
+  }
+
+  // Último mes cerrado y ventana de 12 meses.
+  const maxP = ventas.reduce((m, v) => Math.max(m, v.p), -Infinity)
+  const cutoff = Math.min(maxP, todayP - 1)
+  const recent = ventas.filter((v) => v.p <= cutoff && v.p >= cutoff - 11)
+  const base = recent.length ? recent : ventas
+
+  const wCoste = weighted(base, (v) => v.precioCoste, (v) => v.unidades)
+  const mCoste = meanBy(ventas, (v) => v.precioCoste)
+  const wMargen = weighted(base, (v) => v.margen, (v) => v.importe)
+  const mMargen = meanBy(ventas, (v) => v.margen)
+  const revenue = new Group()
+  const units = new Group()
+  for (const v of base) {
+    revenue.add(v.articulo, v.importe)
+    units.add(v.articulo, v.unidades)
+  }
+  const demanda12 = new Group()
+  for (const v of recent) demanda12.add(v.articulo, v.unidades)
+
+  // Unidades por año natural.
+  const ventasAnio = new Group()
+  for (const v of ventas) ventasAnio.add(`${v.articulo}\u0000${v.anio}`, v.unidades)
+
+  // Inventario valorado: unidades e importe por artículo.
+  const invUnits = new Group()
+  const invAmount = new Group()
+  const useInventario = !!ds.inventario?.length
+  if (ds.inventario) {
+    for (const r of ds.inventario) {
+      if (r.articulo === null) continue
+      invUnits.add(r.articulo, r.unidades)
+      invAmount.add(r.articulo, r.importe)
+    }
+  }
+
+  // Matriz mensual de unidades (meses cerrados) desde el primer mes con ventas.
+  const sales = ventas.filter((v) => v.p <= cutoff)
+  const minP = sales.reduce((m, v) => Math.min(m, v.p), Infinity)
+  const matrixLen = Number.isFinite(minP) ? cutoff - minP + 1 : 0
+  const matrix = new Map<string, number[]>()
+  for (const v of sales) {
+    let row = matrix.get(v.articulo)
+    if (!row) matrix.set(v.articulo, (row = new Array<number>(matrixLen).fill(0)))
+    row[v.p - minP] += v.unidades
+  }
+  if (ds.recepciones && matrix.size) {
+    for (const r of ds.recepciones) {
+      const d = parseDate(r.fecha)
+      if (!d || periodOfDate(d) > cutoff || matrix.has(r.articulo)) continue
+      matrix.set(r.articulo, new Array<number>(matrixLen).fill(0))
+    }
+  }
+
+  const cfg = defaultForecastConfig(H)
+  const rows: CompraRow[] = skus.map((sku) => {
+    const st = stockAgg.get(sku)
+    const stock = st?.stock ?? 0
+    const cartera = st?.cartera ?? 0
+    const reservas = st?.reservas ?? 0
+    const pendienteServir = cartera + reservas
+    const pendienteRecibir = st
+      ? ds.hasTotalPendiente ? st.totalPendiente : st.pendCompra + st.pendFabricacion + st.transito
+      : 0
+    const disponibleTeorico = stock + pendienteRecibir - pendienteServir
+    const estado = st?.situacion ?? ''
+
+    const precioCompra = fillNaN(fillNaN(wCoste.get(sku), mCoste.get(sku) ?? NaN), 0)
+    const margen = fillNaN(fillNaN(wMargen.get(sku), mMargen.get(sku) ?? NaN), 0)
+    const rev = revenue.get(sku)
+    const un = units.get(sku)
+    const precioVentaMedio = rev === undefined || !un ? 0 : fillNaN(rev / un, 0)
+
+    const stockUnidadesValor = useInventario ? (invUnits.get(sku) ?? 0) : stock
+    const stockValor = useInventario ? (invAmount.get(sku) ?? 0) : stock * precioCompra
+
+    const serie = matrix.get(sku) ?? []
+    const fc: Forecast = forecastSku(serie, cfg)
+    const comprable = !isDescatalogadoOObsoleto(estado)
+    const ped = calcularPedido(fc, stock, pendienteRecibir, cartera, reservas, comprable)
+    const demandaMensual = fc.demandaH / H
+    const mesesStock = demandaMensual > 0 ? Math.max(disponibleTeorico, 0) / demandaMensual : null
+
+    const faltante = Math.max(0, -disponibleTeorico)
+    const isRevisar =
+      fc.patron === PATRON_LABELS.NUEVO || fc.patron === PATRON_LABELS.REACTIVADO || fc.patron === PATRON_LABELS.ESPORADICO
+    const alerta: Alerta = !comprable && faltante > 0
+      ? 'FALTANTE_DO'
+      : !comprable && (stock > 0 || disponibleTeorico > 0)
+        ? 'LIQUIDACION'
+        : comprable && isRevisar && (ped.pedido > 0 || faltante > 0)
+          ? 'REVISAR'
+          : ''
+    const tendencia = tendenciaLabel(fc.tendenciaPct)
+
+    // Margen del pedido: si no hay precio de venta, se deduce del coste y el margen.
+    let pv = precioVentaMedio
+    if (pv <= 0 && precioCompra > 0 && margen > 0 && margen < 1) pv = precioCompra / (1 - margen)
+
+    return {
+      sku,
+      marca: marca.get(sku) ?? null,
+      descripcion: descripcion.get(sku) ?? null,
+      estado,
+      stock,
+      cartera,
+      reservas,
+      pendienteServir,
+      pendienteRecibir,
+      disponibleTeorico,
+      stockUnidadesValor,
+      stockValor,
+      precioCompra,
+      margen,
+      precioVentaMedio,
+      mesesActivos: fc.nMeses,
+      mesesConVenta12M: fc.mesesConVenta,
+      demanda12M: demanda12.get(sku) ?? 0,
+      demandaPrevista: fc.demandaH,
+      demandaMensual,
+      tendenciaPct: fc.tendenciaPct,
+      tendencia,
+      patron: fc.patron,
+      pedido: ped.pedido,
+      necesidad: ped.necesidad,
+      mesesStock,
+      valorPedido: ped.pedido * precioCompra,
+      margenPedido: ped.pedido * pv * margen,
+      alerta,
+      motivo: buildMotivo({
+        estado, disponible: disponibleTeorico, stock, patron: fc.patron, mesesActivos: fc.nMeses,
+        pedido: ped.pedido, demandaH: fc.demandaH, pendienteServir, pendienteRecibir, mesesCompra: H, tendencia,
+      }),
+      ventasAnio: [
+        ventasAnio.get(`${sku}\u0000${year - 2}`) ?? 0,
+        ventasAnio.get(`${sku}\u0000${year - 1}`) ?? 0,
+        ventasAnio.get(`${sku}\u0000${year}`) ?? 0,
+      ],
+      serie12: serie.slice(-12),
+    }
+  })
+
+  return { rows, cutoff, invalidMarginRows: invalid, horizonMonths: H, year }
+}

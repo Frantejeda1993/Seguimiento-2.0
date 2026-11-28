@@ -2,7 +2,11 @@
 data/
 *.xlsx
 *.csv
-!fixtures/**
+
+# Datos de prueba: aunque estén anonimizados derivan de datos reales.
+# Se regeneran en local con tools/make_fixtures.py y tools/export_golden.py.
+fixtures/anon/
+fixtures/golden/
 
 # Secretos
 .env*

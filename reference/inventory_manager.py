@@ -74,18 +74,24 @@ STOCK_QUANTITY_COLUMNS = (
 )
 
 
-def normalize_margin(margin: pd.Series) -> tuple[pd.Series, bool]:
-    """Pasa cada margen a fracción (30 -> 0.30) de forma independiente por fila.
+def normalize_margin(margin: pd.Series) -> tuple[pd.Series, int]:
+    """Pasa el margen a fracción (25.5 -> 0.255) y anula los valores imposibles.
 
-    Un margen sobre venta no puede superar el 100%, así que |m| > 1 sólo puede
-    ser un porcentaje en escala 0-100. Devuelve también si el fichero mezcla
-    ambas escalas, para poder avisar al usuario.
+    La escala se decide para la columna entera con la **mediana** de los valores
+    no nulos, que no se ve afectada por valores extremos: si la mediana de |m|
+    supera 1, la columna está en porcentaje. (Decidir fila a fila confundiría un
+    margen real del 0,8% con un 80%.)
+
+    Los márgenes fuera de [-100%, 100%] (p. ej. -10.290.000% por un importe casi
+    cero) se devuelven como NaN para excluirlos de las medias. Devuelve también
+    cuántas filas se excluyeron, para avisar al usuario.
     """
-    m = pd.to_numeric(margin, errors='coerce').fillna(0).astype(float)
-    pct = m.abs() > 1.0
-    nonzero = m.ne(0)
-    mixed = bool(pct.any() and (nonzero & ~pct).any())
-    return m.where(~pct, m / 100.0), mixed
+    m = pd.to_numeric(margin, errors='coerce').astype(float)
+    nonzero = m[m.ne(0) & m.notna()]
+    percent_scale = bool(len(nonzero)) and float(nonzero.abs().median()) > 1.0
+    frac = m / 100.0 if percent_scale else m
+    invalid = frac.abs() > 1.0
+    return frac.mask(invalid), int(invalid.sum())
 
 
 def aggregate_stock(stock: pd.DataFrame) -> pd.DataFrame:
@@ -160,8 +166,8 @@ class InventoryManager:
         self.compras_df = None
         self.clientes_df = None
         self.extra_margin_aliases: tuple[str, ...] = tuple()
-        # True si el fichero de ventas mezcla márgenes en fracción y en porcentaje.
-        self.mixed_margin_scale = False
+        # Filas de ventas con margen fuera de [-100%, 100%], excluidas de las medias.
+        self.invalid_margin_rows = 0
 
     def set_extra_margin_aliases(self, aliases: list[str] | tuple[str, ...] | None):
         """Allow dynamically configured margin aliases from the UI."""
@@ -325,29 +331,27 @@ class InventoryManager:
     def calculate_compras(
         self,
         column_overrides: dict[str, dict[str, str]] | None = None,
-        metodo_pedido: str = "propuesto",
     ) -> pd.DataFrame:
-        """Calcula pedidos propuestos y conserva el algoritmo anterior para comparar."""
+        """Calcula los pedidos propuestos a partir de la previsión de demanda."""
         from forecasting import (ForecastConfig, build_monthly_matrix, build_motivo,
                                  calcular_pedido, closed_end, forecast_sku, tendencia_label,
                                  is_descatalogado_o_obsoleto)
-        if metodo_pedido not in {"propuesto", "actual"}:
-            raise ValueError("metodo_pedido debe ser 'propuesto' o 'actual'")
         if self.ventas_df is None or self.stock_df is None:
             raise ValueError("Sales and stock data must be loaded first")
         ventas_map, stock_map = self._validate_all_inputs(column_overrides or {})
         ventas=self.ventas_df.rename(columns={v:k for k,v in ventas_map.items()}).copy()
         stock=self.stock_df.rename(columns={v:k for k,v in stock_map.items()}).copy()
-        for c in ('Unidades Venta','Precio Coste','Importe Neto','Margen'): ventas[c]=pd.to_numeric(ventas[c],errors='coerce').fillna(0)
-        ventas['Margen'], self.mixed_margin_scale = normalize_margin(ventas['Margen'])
+        for c in ('Unidades Venta','Precio Coste','Importe Neto'): ventas[c]=pd.to_numeric(ventas[c],errors='coerce').fillna(0)
+        # Margen vacío o imposible queda NaN y no cuenta en las medias.
+        ventas['Margen'], self.invalid_margin_rows = normalize_margin(ventas['Margen'])
         stock = aggregate_stock(stock)
         skus=pd.Index(ventas['Artículo']).union(pd.Index(stock['Artículo'])).unique(); compras=pd.DataFrame({'SKU':skus})
         for target,col in [('Marca','Clave 1'),('Descripción','Descripción Artículo')]: compras[target]=compras.SKU.map(ventas.groupby('Artículo')[col].first())
         cutoff=closed_end(ventas,self.today); periods=pd.to_datetime(dict(year=ventas['Año Factura'].astype(int), month=ventas['Mes Factura'].astype(int), day=1)).dt.to_period('M'); recent=ventas.loc[(periods<=cutoff)&(periods>=cutoff-11)]
         base=recent if not recent.empty else ventas
         def weighted(frame, value, weight):
-            """Media ponderada vectorizada, evitando un ``apply`` por SKU."""
-            weights = frame[weight]
+            """Media ponderada vectorizada; las filas con valor NaN no pesan."""
+            weights = frame[weight].where(frame[value].notna(), 0)
             numerator = (frame[value] * weights).groupby(frame['Artículo']).sum()
             denominator = weights.groupby(frame['Artículo']).sum().replace(0, np.nan)
             return numerator / denominator
@@ -393,10 +397,6 @@ class InventoryManager:
         precio_venta.loc[sin_venta] = compras.loc[sin_venta, 'Precio Compra'] / (1.0 - factor_margen.loc[sin_venta])
         compras['MARGEN PEDIDO'] = compras['PEDIDO'] * precio_venta * factor_margen
         self.compras_df=compras; return compras
-
-    def _calculate_pedido_legacy(self, compras, avg_3y_col, current_year_col):
-        """Algoritmo histórico conservado exclusivamente en PEDIDO ACTUAL."""
-        return self._calculate_pedido_vectorized(compras, avg_3y_col, current_year_col)
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -551,29 +551,6 @@ class InventoryManager:
 
         df[f'Promedio {current_year - 2} - {current_year}'] = sales_3y
         return df
-
-    def _calculate_pedido_vectorized(
-        self,
-        compras: pd.DataFrame,
-        avg_3y_col: str,
-        current_year_col: str,
-    ) -> np.ndarray:
-        promedio_total = compras[avg_3y_col]
-        ventas_corriente = compras[current_year_col]
-        stock_actual = compras['Disponible Teorico']
-
-        monthly_sales_total = ((promedio_total - ventas_corriente) / 12) * self.meses_compras
-        monthly_need = monthly_sales_total - stock_actual
-
-        decimal_part = np.abs(np.mod(monthly_need, 1))
-        rounded = np.where(decimal_part >= 0.9, np.ceil(monthly_need), np.floor(monthly_need))
-
-        should_zero = (
-            (stock_actual >= monthly_sales_total)
-            | (monthly_need < 0)
-            | (~compras['COMPRAR'])
-        )
-        return np.where(should_zero, 0, rounded)
 
     # Used by run_analysis.py CLI; dashboard calls build_clientes_table directly.
     def calculate_clientes(self) -> pd.DataFrame:
