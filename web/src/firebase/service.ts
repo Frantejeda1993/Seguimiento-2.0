@@ -62,12 +62,17 @@ export const signOut = (): Promise<void> => fbSignOut(init().auth)
 export const resetPassword = (email: string): Promise<void> => sendPasswordResetEmail(init().auth, normalizeEmail(email))
 
 /** ¿Está el usuario en /usuarios_autorizados? (las reglas solo le dejan leer su propio documento). */
-export async function isAuthorized(email: string): Promise<boolean> {
+/** Resultado de comprobar la lista blanca: si falla la lectura, se devuelve el motivo. */
+export type AccessCheck = { ok: true } | { ok: false; reason: 'no-listado' } | { ok: false; reason: 'error'; code: string; message: string }
+
+export async function isAuthorized(email: string): Promise<AccessCheck> {
   try {
     const snap = await getDocFromServer(doc(init().db, 'usuarios_autorizados', normalizeEmail(email)))
-    return snap.exists()
-  } catch {
-    return false
+    return snap.exists() ? { ok: true } : { ok: false, reason: 'no-listado' }
+  } catch (e) {
+    const err = e as { code?: string; message?: string }
+    console.error('Comprobación de acceso', e)
+    return { ok: false, reason: 'error', code: err?.code ?? 'desconocido', message: err?.message ?? String(e) }
   }
 }
 

@@ -1,7 +1,7 @@
 /** Inicio de sesión con email de empresa y contraseña (Firebase Auth). */
 import { useState, type FormEvent } from 'react'
 import { ALLOWED_DOMAIN } from '../firebase/config'
-import { authMessage, isCompanyEmail, resetPassword, signIn } from '../firebase/service'
+import { authMessage, isCompanyEmail, resetPassword, signIn, type AccessCheck } from '../firebase/service'
 
 export function Login() {
   const [email, setEmail] = useState('')
@@ -69,14 +69,36 @@ export function Login() {
   )
 }
 
-export function NotAuthorized({ email, onSignOut }: { email: string; onSignOut: () => void }) {
+export function NotAuthorized({ email, check, onRetry, onSignOut }: {
+  email: string; check: Exclude<AccessCheck, { ok: true }>; onRetry: () => void; onSignOut: () => void
+}) {
+  if (check.reason === 'error') {
+    const denied = check.code === 'permission-denied'
+    return (
+      <div className="login">
+        <div className="login-card">
+          <h3>No se pudo comprobar el acceso</h3>
+          <p>La cuenta <b>{email}</b> ha iniciado sesión, pero Firestore no ha permitido leer la lista de usuarios autorizados.</p>
+          <p className="muted">
+            {denied
+              ? <>Las reglas de Firestore rechazan la lectura. Revisa que estén publicadas y que el documento de <code>usuarios_autorizados</code> se llame exactamente <code>{email.trim().toLowerCase()}</code>, sin espacios.</>
+              : <>Puede ser la conexión o una extensión del navegador (bloqueador de anuncios) que bloquea Firestore.</>}
+          </p>
+          <p className="muted">Detalle técnico: <code>{check.code}</code> — {check.message}</p>
+          <button type="button" className="primary" onClick={onRetry}>Reintentar</button>
+          <button type="button" className="link" onClick={onSignOut}>Cerrar sesión</button>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="login">
       <div className="login-card">
         <h3>Cuenta sin acceso</h3>
         <p>La cuenta <b>{email}</b> ha iniciado sesión, pero no está en la lista de usuarios autorizados.</p>
-        <p className="muted">Pide al administrador que la añada en Firebase (colección <code>usuarios_autorizados</code>).</p>
-        <button type="button" className="primary" onClick={onSignOut}>Cerrar sesión</button>
+        <p className="muted">Pide al administrador que la añada en Firebase (colección <code>usuarios_autorizados</code>, ID del documento: <code>{email.trim().toLowerCase()}</code>).</p>
+        <button type="button" className="primary" onClick={onRetry}>Reintentar</button>
+        <button type="button" className="link" onClick={onSignOut}>Cerrar sesión</button>
       </div>
     </div>
   )
