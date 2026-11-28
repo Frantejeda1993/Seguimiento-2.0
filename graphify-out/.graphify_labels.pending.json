@@ -2,7 +2,7 @@
   "0": "InventoryManager",
   "1": "inventory_manager.py",
   "2": "2. Hallazgos de lógica (corregir antes de portar)",
-  "3": "pandas",
+  "3": "parity.test.ts",
   "4": "clientes.ts",
   "5": "columns.ts",
   "6": "package.json",
@@ -13,5 +13,14 @@
   "11": "tsconfig.test.json",
   "12": ".oxlintrc.json",
   "13": "tsconfig.json",
-  "15": "CLAUDE.md"
+  "14": "App.tsx",
+  "15": "CLAUDE.md",
+  "16": "export_golden.py",
+  "17": "Configurar Firebase para Seguimiento 2.0",
+  "18": "main",
+  "19": "pages.yml",
+  "20": "_calculate_total_stock_value",
+  "21": "require_auth",
+  "27": "json",
+  "29": "seed-emulator.mjs"
 }

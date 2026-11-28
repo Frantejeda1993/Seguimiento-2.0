@@ -1,122 +1,345 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ColumnIssue, ColumnOverrides } from './core/columns'
+import type { FileKind } from './core/detect'
+import { getEngineClient } from './worker/client'
+import type { ComputeResult, ParsedFile } from './worker/engine'
+import { fmtDec, fmtInt, fmtPeriod, todayIso } from './ui/format'
+import { Pedidos, type Edits } from './ui/Pedidos'
+import { Upload } from './ui/Upload'
+import type { User } from 'firebase/auth'
+import { mesesCaducados, planUpload, type EncodedMonth, type PlanItem } from './core/historico'
+import { periodOfDate } from './core/periods'
+import {
+  deleteMonths, isAuthorized, loadIndex, loadMonths, onUser, saveMonths, signOut, type IndexEntry,
+} from './firebase/service'
+import { Historico } from './ui/Historico'
+import { Login, NotAuthorized } from './ui/Login'
 
-function App() {
-  const [count, setCount] = useState(0)
+type Tab = 'carga' | 'pedido' | 'dashboard' | 'clientes' | 'zonas'
 
-  return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+const TABS: { id: Tab; label: string; ready: boolean }[] = [
+  { id: 'carga', label: 'Carga de datos', ready: true },
+  { id: 'pedido', label: 'Pedido', ready: true },
+  { id: 'dashboard', label: 'Dashboard', ready: false },
+  { id: 'clientes', label: 'Clientes', ready: false },
+  { id: 'zonas', label: 'Zonas', ready: false },
+]
 
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+/** Estado que se recuerda entre sesiones en este navegador. */
+function useStored<T>(key: string, initial: T): [T, (v: T | ((p: T) => T)) => void] {
+  const [v, setV] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(`seguimiento.${key}`)
+      return raw ? (JSON.parse(raw) as T) : initial
+    } catch {
+      return initial
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(`seguimiento.${key}`, JSON.stringify(v))
+    } catch {
+      /* almacenamiento lleno o bloqueado: se ignora */
+    }
+  }, [key, v])
+  return [v, setV]
 }
 
-export default App
+function download(bytes: Uint8Array, name: string) {
+  const blob = new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/** Puerta de acceso: login → comprobación de lista blanca → app. */
+export default function App() {
+  const [user, setUser] = useState<User | null | undefined>(undefined)
+  const [access, setAccess] = useState<'checking' | 'ok' | 'no'>('checking')
+  useEffect(() => onUser((u) => {
+    setUser(u)
+    if (!u) return
+    setAccess('checking')
+    void isAuthorized(u.email ?? '').then((ok) => setAccess(ok ? 'ok' : 'no'))
+  }), [])
+  if (user === undefined || (user && access === 'checking')) {
+    return <div className="login"><p className="muted">{user ? 'Comprobando acceso…' : 'Cargando…'}</p></div>
+  }
+  if (!user) return <Login />
+  if (access === 'no') return <NotAuthorized email={user.email ?? ''} onSignOut={() => void signOut()} />
+  return <Workspace email={user.email ?? ''} onSignOut={() => void signOut()} />
+}
+
+function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void }) {
+  const client = getEngineClient()
+  const [tab, setTab] = useState<Tab>('carga')
+  const [files, setFiles] = useState<ParsedFile[]>([])
+  const [assignment, setAssignment] = useState<Partial<Record<FileKind, string>>>({})
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [issues, setIssues] = useState<ColumnIssue[] | null>(null)
+  const [result, setResult] = useState<ComputeResult | null>(null)
+  const [exporting, setExporting] = useState(false)
+
+  const [horizon, setHorizon] = useStored('horizonMonths', 2)
+  const [horizonByMarca, setHorizonByMarca] = useStored<Record<string, number>>('horizonByMarca', {})
+  const [overrides, setOverrides] = useStored<ColumnOverrides>('columnOverrides', {})
+  const [edits, setEdits] = useStored<Edits>('edits', { pedidoFinal: {}, notas: {} })
+  const [today, setToday] = useState(todayIso())
+
+  // Histórico de ventas en la nube
+  const [index, setIndex] = useState<Record<string, IndexEntry>>({})
+  const [histStatus, setHistStatus] = useState<string | null>('Cargando histórico…')
+  const [plan, setPlan] = useState<PlanItem[] | null>(null)
+  const [pending, setPending] = useState<EncodedMonth[]>([])
+  const [saving, setSaving] = useState(false)
+
+  const refreshHistory = useCallback(async (): Promise<boolean> => {
+    setHistStatus('Cargando histórico…')
+    try {
+      const idx = await loadIndex()
+      const { months, fromCache, fromServer } = await loadMonths(idx, (d, t) => setHistStatus(`Descargando histórico… ${d}/${t} meses`))
+      await client.setHistory(months)
+      setIndex(idx)
+      setHistStatus(months.length ? `Listo: ${fromServer} meses descargados y ${fromCache} desde la caché del navegador.` : null)
+      return true
+    } catch (e) {
+      setHistStatus(`No se pudo cargar el histórico: ${e instanceof Error ? e.message : String(e)}`)
+      return false
+    }
+  }, [client])
+
+  useEffect(() => {
+    void refreshHistory()
+  }, [refreshHistory])
+
+  const addFiles = useCallback(async (list: File[]) => {
+    setError(null)
+    setBusy(`Leyendo ${list.length === 1 ? list[0].name : `${list.length} ficheros`}…`)
+    try {
+      const parsed = await client.parse(list)
+      setFiles((prev) => [...prev.filter((f) => !parsed.some((p) => p.name === f.name)), ...parsed])
+      setAssignment((prev) => {
+        const next = { ...prev }
+        for (const p of parsed) if (p.kind && !p.error) next[p.kind] = p.name
+        return next
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(null)
+    }
+  }, [client])
+
+  const removeFile = useCallback((name: string) => {
+    void client.remove(name)
+    setFiles((prev) => prev.filter((f) => f.name !== name))
+    setAssignment((prev) => Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== name)))
+  }, [client])
+
+  const compute = useCallback(async (extra: ColumnOverrides = {}, goToPedido = false) => {
+    const merged: ColumnOverrides = {
+      Ventas: { ...overrides.Ventas, ...extra.Ventas },
+      Stock: { ...overrides.Stock, ...extra.Stock },
+    }
+    setError(null)
+    setBusy('Calculando…')
+    try {
+      const r = await client.compute({
+        assignment, horizonMonths: horizon, horizonByMarca, today, overrides: merged, extraMarginAliases: [],
+      })
+      if (!r.ok) {
+        setIssues(r.issues)
+        setTab('carga')
+        return
+      }
+      if (extra.Ventas || extra.Stock) setOverrides(merged)
+      setIssues(null)
+      setResult(r)
+      if (goToPedido) setTab('pedido')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(null)
+    }
+  }, [client, assignment, horizon, horizonByMarca, today, overrides, setOverrides])
+
+  // Recalcular automáticamente al cambiar parámetros, si ya hay un resultado.
+  const first = useRef(true)
+  useEffect(() => {
+    if (first.current) {
+      first.current = false
+      return
+    }
+    if (!result) return
+    const t = setTimeout(() => void compute(), 350)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [horizon, horizonByMarca, today])
+
+  const onEdit = useCallback((sku: string, v: number | null) => {
+    setEdits((e) => {
+      const pedidoFinal = { ...e.pedidoFinal }
+      if (v === null) delete pedidoFinal[sku]
+      else pedidoFinal[sku] = v
+      return { ...e, pedidoFinal }
+    })
+  }, [setEdits])
+
+  const onNota = useCallback((sku: string, nota: string) => {
+    setEdits((e) => ({ ...e, notas: { ...e.notas, [sku]: nota } }))
+  }, [setEdits])
+
+  const onExport = useCallback(async (skus: string[], soloConPedido: boolean) => {
+    setExporting(true)
+    try {
+      const bytes = await client.exportPedido({ skus, pedidoFinal: edits.pedidoFinal, notas: edits.notas, soloConPedido })
+      download(bytes, `pedido_${today.replace(/-/g, '')}.xlsx`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setExporting(false)
+    }
+  }, [client, edits, today])
+
+  /** Compara el fichero de ventas con el histórico y propone qué guardar. */
+  const prepareHistory = useCallback(async () => {
+    if (!assignment.ventas) return
+    setError(null)
+    setHistStatus('Preparando meses del fichero…')
+    try {
+      const r = await client.prepareHistory(assignment.ventas, overrides, [])
+      if (!Array.isArray(r)) {
+        setIssues(r.issues)
+        setHistStatus(null)
+        return
+      }
+      setPending(r)
+      // Los meses "automáticos" se deciden con la fecha real, no con la fecha de cálculo.
+      setPlan(planUpload(index, r, periodOfDate(new Date())))
+      setHistStatus(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setHistStatus(null)
+    }
+  }, [client, assignment.ventas, overrides, index])
+
+  const confirmHistory = useCallback(async (meses: string[]) => {
+    setSaving(true)
+    setError(null)
+    try {
+      const sel = pending.filter((m) => meses.includes(m.mes))
+      await saveMonths(sel, email, assignment.ventas ?? '')
+      // Retención: borrar meses más antiguos que la ventana.
+      const caducados = mesesCaducados(await loadIndex(), periodOfDate(new Date()))
+      await deleteMonths(caducados)
+      setPlan(null)
+      setPending([])
+      if ((await refreshHistory()) && result) void compute()
+      setHistStatus(`Guardados ${sel.length} meses${caducados.length ? ` y eliminados ${caducados.length} antiguos` : ''}.`)
+    } catch (e) {
+      setError(`No se pudo guardar en el histórico: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setSaving(false)
+    }
+  }, [pending, email, assignment.ventas, refreshHistory, result, compute])
+
+  const hasHistory = Object.keys(index).length > 0
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={22} height={22} />
+          <span>Seguimiento</span>
+        </div>
+        <nav className="tabs" aria-label="Secciones">
+          {TABS.map((t) => (
+            <button key={t.id} type="button" className={tab === t.id ? 'on' : ''}
+              disabled={!t.ready || (t.id !== 'carga' && !result)}
+              title={!t.ready ? 'Próximamente' : t.id !== 'carga' && !result ? 'Primero carga los datos y calcula' : undefined}
+              onClick={() => setTab(t.id)}>
+              {t.label}{!t.ready && <span className="soon">pronto</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="context">
+          <label title="Fecha de cálculo: la previsión usa los meses cerrados anteriores a esta fecha">
+            Fecha
+            <input type="date" value={today} onChange={(e) => e.target.value && setToday(e.target.value)} />
+          </label>
+          <label title="Meses de compra: plazo de entrega + periodo hasta el siguiente pedido">
+            Meses de compra
+            <input type="number" min={0.5} max={12} step={0.5} value={horizon}
+              onChange={(e) => {
+                const n = Number(e.target.value)
+                if (Number.isFinite(n) && n >= 0.5 && n <= 12) setHorizon(n)
+              }} />
+          </label>
+          <span className="user" title={email}>{email.split('@')[0]}</span>
+          <button type="button" className="link" onClick={onSignOut}>Salir</button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="banner error" role="alert">
+          {error}
+          <button type="button" className="icon" onClick={() => setError(null)} aria-label="Cerrar aviso">✕</button>
+        </div>
+      )}
+      {result && result.compras.invalidMarginRows > 0 && tab === 'pedido' && (
+        <div className="banner warn">
+          {fmtInt(result.compras.invalidMarginRows)} líneas de ventas tienen un margen imposible (fuera de ±100 %) y no se usan en el margen medio.
+        </div>
+      )}
+      {result && result.fuente.avisos.length > 0 && (
+        <div className="banner warn">Ventas incompletas en el fichero: {result.fuente.avisos.join(' ')}</div>
+      )}
+      {busy && tab === 'pedido' && <div className="banner info">{busy}</div>}
+
+      <main>
+        {tab === 'carga' && (
+          <Upload files={files} assignment={assignment} busy={busy} issues={issues}
+            onAdd={addFiles} onRemove={removeFile}
+            onAssign={(k, name) => setAssignment((a) => {
+              const next = { ...a }
+              if (name) next[k] = name
+              else delete next[k]
+              return next
+            })}
+            onCalcular={(o) => void compute(o, true)}
+            hasHistory={hasHistory}
+            historyPanel={
+              <Historico index={index} status={histStatus} canSave={!!assignment.ventas} plan={plan} saving={saving}
+                onPrepare={() => void prepareHistory()} onConfirm={(m) => void confirmHistory(m)}
+                onCancel={() => {
+                  setPlan(null)
+                  setPending([])
+                }} />
+            } />
+        )}
+        {tab === 'pedido' && result && (
+          <Pedidos compras={result.compras} marcas={result.marcas} edits={edits} onEdit={onEdit} onNota={onNota}
+            onClearEdits={() => setEdits({ pedidoFinal: {}, notas: {} })}
+            horizonByMarca={horizonByMarca} horizonMonths={horizon} onHorizonByMarca={setHorizonByMarca}
+            onExport={onExport} exporting={exporting} />
+        )}
+      </main>
+
+      <footer className="statusbar">
+        {result ? (
+          <span>
+            Ventas: {result.fuente.historico.length} meses del histórico + {result.fuente.fichero.length} del fichero ·
+            {' '}{fmtInt(result.compras.rows.length)} artículos ·
+            meses cerrados hasta {fmtPeriod(result.compras.cutoff)} · cálculo en {fmtDec(result.ms / 1000)} s
+          </span>
+        ) : (
+          <span>Sin datos cargados</span>
+        )}
+      </footer>
+    </div>
+  )
+}

@@ -262,3 +262,58 @@ Firestore
 5. **Coste:** unas 25 lecturas en la primera sesión y 2 o 3 después. Muy por debajo del plan gratuito de Firestore (50.000 lecturas/día y 1 GiB).
 
 La misma idea puede aplicarse más adelante a Recepciones. Stock e Inventario son fotos del momento y se suben enteros (ya son rápidos: 1 a 5 MB).
+
+---
+
+## 9. Estado de la fase 3 (interfaz), 2026-11-28
+
+**Hecho y verificado con los ficheros reales en el navegador:**
+
+- **Lectura de Excel en el navegador** con un lector propio (`web/src/core/xlsx.ts`). npm bloquea la descarga de SheetJS desde su web, y la versión del registro de npm es antigua y tiene vulnerabilidades conocidas, así que se descartó.
+- **Tiempos con los ficheros reales:**
+
+  | Paso | Navegador | Python |
+  |---|---|---|
+  | Leer los 4 ficheros | ≈3,1 s | ≈27 s |
+  | Calcular el pedido | ≈0,5 s | ≈4,4 s |
+  | Total | ≈3,7 s | ≈31 s |
+
+- **Resultados idénticos a Python:** el test `real.local.test.ts` compara artículos, pedidos, unidades, valor, margen, valor de stock, alertas, patrones, clientes y zonas.
+- **Carga:** zona para soltar ficheros, reconocimiento automático de los 4 tipos, vista previa y formulario de columnas cuando falta alguna (se recuerda en el navegador).
+- **Pedido:**
+  - filtros por alerta, marca y texto;
+  - por defecto solo los artículos con pedido, Revisar o Faltante D/O (los de liquidar, en su filtro);
+  - "Pedido final" editable, con nota;
+  - detalle con el motivo, 12 meses de ventas y el desglose del disponible;
+  - meses de compra por marca;
+  - totales en vivo;
+  - exportación a Excel de lo editado.
+- **Parámetros** (meses de compra, meses por marca, mapeo de columnas, ediciones) guardados en el navegador.
+
+**Pendiente de la fase 3:** Dashboard (KPIs con fecha de corte basada en los datos), pantallas de Clientes y Zonas, y exportación completa (pedido + clientes + zonas).
+
+---
+
+## 10. Estado de la fase 4 (acceso e histórico), 2026-11-28
+
+**Hecho y verificado contra los emuladores de Firebase** (proyecto `demo-seguimiento`; el proyecto real no se ha tocado):
+
+- **Login** con email y contraseña (`@athenaiberica.es`). Incluye recuperación de contraseña y la pantalla "Cuenta sin acceso" para cuentas que no están en la lista blanca.
+- **Reglas** (`firestore.rules`), con 5 pruebas en el emulador:
+  - acceso solo para cuentas del dominio que estén en `usuarios_autorizados`;
+  - la lista blanca no se puede leer entera ni modificar desde la app;
+  - cada mes se valida (id = `AAAA-MM`, campos permitidos, autor = usuario que sube, fecha del servidor);
+  - todo lo demás está cerrado.
+- **Histórico de ventas por meses** (`web/src/core/historico.ts`):
+  - un documento por mes (máximo 194 KB con los datos reales) y un índice con hashes;
+  - el plan de subida distingue nuevo, sin cambios, actualizar (mes en curso y anterior), cambió (pide confirmar) e incompleto (pide confirmar);
+  - al calcular, un mes incompleto del fichero no sustituye al guardado: se usa el del histórico y se avisa;
+  - retención de 36 meses;
+  - caché en el navegador (IndexedDB) por hash: tras la primera vez, 0 meses descargados si nada cambió.
+- **Prueba de punta a punta con los datos reales en el emulador:**
+  1. se guardaron 23 meses (1,4 s);
+  2. al recargar se leyeron desde la caché;
+  3. con las ventas de octubre y noviembre más el histórico, el pedido es idéntico al del fichero completo (675 líneas, 350.715,52 €);
+  4. el fichero exportado desde el 15 de octubre se marcó como incompleto.
+
+**Pendiente (lo hace el administrador en la consola, ver `docs/FIREBASE_SETUP.md`):** activar el login con email y contraseña, cerrar el registro libre, autorizar el dominio `frantejeda1993.github.io`, crear los usuarios y la colección `usuarios_autorizados`, y publicar las reglas.

@@ -31,3 +31,7 @@ graphify-out/20*/
 
 # Config local de Claude Code (rutas de esta máquina)
 .claude/
+!web/.env.emulator
+
+# Emuladores de Firebase
+*-debug.log
