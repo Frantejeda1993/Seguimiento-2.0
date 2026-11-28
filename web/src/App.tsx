@@ -10,7 +10,7 @@ import type { User } from 'firebase/auth'
 import { mesesCaducados, planUpload, type EncodedMonth, type PlanItem } from './core/historico'
 import { periodOfDate } from './core/periods'
 import {
-  deleteMonths, isAuthorized, loadIndex, loadMonths, onUser, saveMonths, signOut, type IndexEntry,
+  deleteMonths, isAuthorized, loadIndex, loadMonths, onUser, saveMonths, signOut, type AccessCheck, type IndexEntry,
 } from './firebase/service'
 import { Historico } from './ui/Historico'
 import { Login, NotAuthorized } from './ui/Login'
@@ -58,18 +58,22 @@ function download(bytes: Uint8Array, name: string) {
 /** Puerta de acceso: login → comprobación de lista blanca → app. */
 export default function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined)
-  const [access, setAccess] = useState<'checking' | 'ok' | 'no'>('checking')
+  const [access, setAccess] = useState<AccessCheck | 'checking'>('checking')
+  const check = (u: User) => {
+    setAccess('checking')
+    void isAuthorized(u.email ?? '').then(setAccess)
+  }
   useEffect(() => onUser((u) => {
     setUser(u)
-    if (!u) return
-    setAccess('checking')
-    void isAuthorized(u.email ?? '').then((ok) => setAccess(ok ? 'ok' : 'no'))
+    if (u) check(u)
   }), [])
   if (user === undefined || (user && access === 'checking')) {
     return <div className="login"><p className="muted">{user ? 'Comprobando acceso…' : 'Cargando…'}</p></div>
   }
   if (!user) return <Login />
-  if (access === 'no') return <NotAuthorized email={user.email ?? ''} onSignOut={() => void signOut()} />
+  if (access !== 'checking' && !access.ok) {
+    return <NotAuthorized email={user.email ?? ''} check={access} onRetry={() => check(user)} onSignOut={() => void signOut()} />
+  }
   return <Workspace email={user.email ?? ''} onSignOut={() => void signOut()} />
 }
 
