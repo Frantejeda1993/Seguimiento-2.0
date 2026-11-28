@@ -14,6 +14,8 @@ export type Alerta = '' | 'FALTANTE_DO' | 'LIQUIDACION' | 'REVISAR'
 export interface CompraRow {
   sku: string
   marca: string | null
+  /** Meses de compra aplicados a este SKU (global o de su marca). */
+  mesesCompra: number
   descripcion: string | null
   estado: string
   stock: number
@@ -41,6 +43,8 @@ export interface CompraRow {
   mesesStock: number | null
   valorPedido: number
   margenPedido: number
+  /** Margen por unidad (precio de venta × margen %), para recalcular con el pedido editado. */
+  margenUnitario: number
   alerta: Alerta
   motivo: string
   /** Unidades vendidas por año natural: [año-2, año-1, año actual]. */
@@ -161,8 +165,11 @@ const fillNaN = (v: number | undefined, fallback: number): number =>
   v === undefined || Number.isNaN(v) ? fallback : v
 
 export interface ComprasOptions {
+  /** Meses de compra por defecto (plazo de entrega + periodo de revisión). */
   horizonMonths: number
   today: Date
+  /** Meses de compra específicos por marca; las demás usan `horizonMonths`. */
+  horizonByMarca?: Record<string, number>
 }
 
 export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasResult {
@@ -239,7 +246,12 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
     }
   }
 
-  const cfg = defaultForecastConfig(H)
+  const cfgCache = new Map<number, ReturnType<typeof defaultForecastConfig>>()
+  const cfgFor = (h: number) => {
+    let c = cfgCache.get(h)
+    if (!c) cfgCache.set(h, (c = defaultForecastConfig(h)))
+    return c
+  }
   const rows: CompraRow[] = skus.map((sku) => {
     const st = stockAgg.get(sku)
     const stock = st?.stock ?? 0
@@ -261,11 +273,13 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
     const stockUnidadesValor = useInventario ? (invUnits.get(sku) ?? 0) : stock
     const stockValor = useInventario ? (invAmount.get(sku) ?? 0) : stock * precioCompra
 
+    const marcaSku = marca.get(sku) ?? null
+    const h = (marcaSku !== null ? opts.horizonByMarca?.[marcaSku] : undefined) ?? H
     const serie = matrix.get(sku) ?? []
-    const fc: Forecast = forecastSku(serie, cfg)
+    const fc: Forecast = forecastSku(serie, cfgFor(h))
     const comprable = !isDescatalogadoOObsoleto(estado)
     const ped = calcularPedido(fc, stock, pendienteRecibir, cartera, reservas, comprable)
-    const demandaMensual = fc.demandaH / H
+    const demandaMensual = fc.demandaH / h
     const mesesStock = demandaMensual > 0 ? Math.max(disponibleTeorico, 0) / demandaMensual : null
 
     const faltante = Math.max(0, -disponibleTeorico)
@@ -286,7 +300,8 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
 
     return {
       sku,
-      marca: marca.get(sku) ?? null,
+      marca: marcaSku,
+      mesesCompra: h,
       descripcion: descripcion.get(sku) ?? null,
       estado,
       stock,
@@ -313,10 +328,11 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
       mesesStock,
       valorPedido: ped.pedido * precioCompra,
       margenPedido: ped.pedido * pv * margen,
+      margenUnitario: pv * margen,
       alerta,
       motivo: buildMotivo({
         estado, disponible: disponibleTeorico, stock, patron: fc.patron, mesesActivos: fc.nMeses,
-        pedido: ped.pedido, demandaH: fc.demandaH, pendienteServir, pendienteRecibir, mesesCompra: H, tendencia,
+        pedido: ped.pedido, demandaH: fc.demandaH, pendienteServir, pendienteRecibir, mesesCompra: h, tendencia,
       }),
       ventasAnio: [
         ventasAnio.get(`${sku}\u0000${year - 2}`) ?? 0,

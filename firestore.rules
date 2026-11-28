@@ -1,0 +1,55 @@
+rules_version = '2';
+
+// Seguimiento 2.0 — reglas de Firestore.
+// Acceso solo para cuentas @athenaiberica.es que estén en /usuarios_autorizados/{email}.
+// Esa lista se mantiene a mano desde la consola de Firebase: la app no puede modificarla.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function correo() {
+      return request.auth.token.email.lower();
+    }
+
+    function autorizado() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && correo().matches('^[^@]+@athenaiberica[.]es$')
+        && exists(/databases/$(database)/documents/usuarios_autorizados/$(correo()));
+    }
+
+    // Cada usuario solo puede comprobar si él mismo está autorizado.
+    match /usuarios_autorizados/{email} {
+      allow get: if request.auth != null && request.auth.token.email is string && correo() == email;
+      allow list, create, update, delete: if false;
+    }
+
+    // Un documento por mes de ventas (id AAAA-MM), con las filas comprimidas.
+    match /ventas_meses/{mes} {
+      allow read: if autorizado();
+      allow delete: if autorizado();
+      allow create, update: if autorizado()
+        && mes.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && request.resource.data.keys().hasOnly(
+             ['mes', 'filas', 'importe', 'unidades', 'minDia', 'maxDia', 'hash', 'datos', 'version', 'subidoPor', 'subidoEn', 'fichero'])
+        && request.resource.data.mes == mes
+        && request.resource.data.filas is int && request.resource.data.filas >= 0
+        && request.resource.data.importe is number
+        && request.resource.data.unidades is number
+        && request.resource.data.hash is string
+        && request.resource.data.datos is string && request.resource.data.datos.size() < 1000000
+        && request.resource.data.subidoPor == correo()
+        && request.resource.data.subidoEn == request.time;
+    }
+
+    // Índice con un resumen por mes, para saber qué descargar sin leer cada mes.
+    match /ventas_meses_indice/{doc} {
+      allow read: if autorizado();
+      allow write: if autorizado() && doc == 'actual';
+    }
+
+    // Todo lo demás, cerrado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

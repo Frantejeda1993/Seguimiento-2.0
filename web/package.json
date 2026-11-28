@@ -9,13 +9,19 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "test:rules": "firebase --config ../firebase.json emulators:exec --only firestore --project demo-seguimiento \"vitest run src/firebase\"",
+    "dev:emu": "firebase --config ../firebase.json emulators:exec --only auth,firestore --project demo-seguimiento \"vite --mode emulator\""
   },
   "dependencies": {
+    "@tanstack/react-virtual": "^3.14.28",
+    "fflate": "^0.8.3",
+    "firebase": "^13.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

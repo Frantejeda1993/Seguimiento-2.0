@@ -199,9 +199,17 @@ export interface RawDatasets {
 
 export type ColumnOverrides = Partial<Record<'Ventas' | 'Stock', Record<string, string>>>
 
-const headersOf = (rows: RawRow[]): string[] => (rows.length ? Object.keys(rows[0]) : [])
-
 /** Normaliza cabeceras de todas las filas (colapsa espacios/saltos de línea). */
+/**
+ * Cabeceras normalizadas de un fichero y su nombre original. Se calcula una vez
+ * por fichero (no por fila): con >100.000 filas, copiar cada fila cuesta ~1 s.
+ */
+export function headerMap(rows: RawRow[]): { headers: string[]; original: (normalized: string) => string } {
+  const map = new Map<string, string>()
+  for (const k of rows.length ? Object.keys(rows[0]) : []) map.set(normalizeColumnName(k), k)
+  return { headers: [...map.keys()], original: (n) => map.get(n) ?? n }
+}
+
 export function normalizeHeaders(rows: RawRow[]): RawRow[] {
   return rows.map((r) => {
     const o: RawRow = {}
@@ -215,18 +223,22 @@ export function normalizeHeaders(rows: RawRow[]): RawRow[] {
  * con todos los problemas a la vez si faltan columnas obligatorias.
  */
 export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {}, extraMarginAliases: string[] = []): Datasets {
-  const ventasRaw = normalizeHeaders(raw.ventas)
-  const stockRaw = normalizeHeaders(raw.stock)
-  const vHeaders = headersOf(ventasRaw)
-  const sHeaders = headersOf(stockRaw)
+  const ventasRaw = raw.ventas
+  const stockRaw = raw.stock
+  const vh = headerMap(ventasRaw)
+  const sh = headerMap(stockRaw)
+  const vHeaders = vh.headers
+  const sHeaders = sh.headers
   const ventasReq = { ...REQUIRED_VENTAS_COLUMNS, Margen: [...extraMarginAliases, ...MARGIN_COLUMN_ALIASES] }
   const v = resolveColumns('Ventas', vHeaders, ventasReq, overrides.Ventas)
   const s = resolveColumns('Stock', sHeaders, REQUIRED_STOCK_COLUMNS, overrides.Stock)
   const issues = [v.issue, s.issue].filter((i): i is ColumnIssue => i !== null)
   if (issues.length) throw new ColumnMappingError(issues)
-  const vc = v.resolved
-  const sc = s.resolved
-  const zonaCol = detectZonaColumn(vHeaders)
+  // Nombres normalizados → claves originales de las filas.
+  const vc = Object.fromEntries(Object.entries(v.resolved).map(([k, c]) => [k, vh.original(c)]))
+  const sc = Object.fromEntries(Object.entries(s.resolved).map(([k, c]) => [k, sh.original(c)]))
+  const zonaNorm = detectZonaColumn(vHeaders)
+  const zonaCol = zonaNorm ? vh.original(zonaNorm) : null
 
   const ventas: Venta[] = []
   for (const r of ventasRaw) {
@@ -248,7 +260,8 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
     })
   }
 
-  const totalCol = sHeaders.find((h) => normalizeColumnName(h).toLowerCase() === 'total pendiente recibir') ?? null
+  const totalNorm = sHeaders.find((h) => h.toLowerCase() === 'total pendiente recibir') ?? null
+  const totalCol = totalNorm ? sh.original(totalNorm) : null
   const stock: StockRow[] = []
   for (const r of stockRaw) {
     const articulo = idOf(r[sc['Artículo']])
@@ -268,25 +281,31 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
 
   let recepciones: Recepcion[] | null = null
   if (raw.recepciones?.length) {
-    const rr = normalizeHeaders(raw.recepciones)
-    const h = headersOf(rr)
-    if (h.includes('Fecha Recepción') && h.includes('Artículo')) {
+    const rr = raw.recepciones
+    const rh = headerMap(rr)
+    if (rh.headers.includes('Fecha Recepción') && rh.headers.includes('Artículo')) {
       recepciones = []
+      const ka = rh.original('Artículo')
+      const kf = rh.original('Fecha Recepción')
       for (const r of rr) {
-        const articulo = idOf(r['Artículo'])
-        if (articulo !== null) recepciones.push({ articulo, fecha: r['Fecha Recepción'] })
+        const articulo = idOf(r[ka])
+        if (articulo !== null) recepciones.push({ articulo, fecha: r[kf] })
       }
     }
   }
 
   let inventario: InventarioRow[] | null = null
   if (raw.inventario?.length) {
-    const ir = normalizeHeaders(raw.inventario)
-    const h = headersOf(ir)
-    const art = findColumn(h, ['Código Artículo', 'Codigo Articulo', 'Artículo', 'Articulo'])
-    const units = findColumn(h, ['Unidades'])
-    const amount = findColumn(h, ['Importe'])
-    const brand = findColumn(h, ['Clave 1', 'Marca'])
+    const ir = raw.inventario
+    const ih = headerMap(ir)
+    const find = (aliases: string[]) => {
+      const c = findColumn(ih.headers, aliases)
+      return c ? ih.original(c) : null
+    }
+    const art = find(['Código Artículo', 'Codigo Articulo', 'Artículo', 'Articulo'])
+    const units = find(['Unidades'])
+    const amount = find(['Importe'])
+    const brand = find(['Clave 1', 'Marca'])
     if (art && units && amount) {
       inventario = ir.map((r) => ({
         articulo: idOf(r[art]),
