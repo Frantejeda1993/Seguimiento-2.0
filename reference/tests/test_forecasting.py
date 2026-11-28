@@ -31,6 +31,30 @@ def test_fractional_horizon():
     assert forecast_sku([10] * 12, ForecastConfig(horizon_months=2.5))['demanda_H'] == 25
 
 
+def test_horizon_example_stock_1_sells_1_per_month():
+    # 2 meses de compra, vende 1/mes, stock 1 -> demanda 2 - disponible 1 = pedido 1.
+    fc = forecast_sku([1] * 12, ForecastConfig(horizon_months=2))
+    assert fc['demanda_H'] == pytest.approx(2)
+    assert calcular_pedido(fc, 1, 0, 0, 0, True)[0] == 1
+    # Con 1 unidad en cartera el disponible es 0 -> pedido 2.
+    assert calcular_pedido(fc, 1, 0, 1, 0, True)[0] == 2
+
+
+@pytest.mark.parametrize('series,expected', [
+    ([10], 10),          # 1 mes de historia: cubre 1 mes
+    ([10, 10], 20),      # 2 meses de historia: cubre 2 meses
+    ([10, 10, 10], 30),  # 3+ meses: horizonte completo
+])
+def test_new_product_covers_months_of_history(series, expected):
+    fc = forecast_sku(series, ForecastConfig(horizon_months=3))
+    assert fc['patron'] == PATRON_LABELS['NUEVO']
+    assert fc['demanda_H'] == pytest.approx(expected)
+
+
+def test_new_product_never_exceeds_horizon():
+    assert forecast_sku([10, 10], ForecastConfig(horizon_months=1.5))['demanda_H'] == pytest.approx(15)
+
+
 def test_faltante_is_covered_and_do_never_orders():
     fc = forecast_sku([0] * 12)  # sin demanda prevista
     pedido, disponible, faltante, _ = calcular_pedido(fc, 0, 6, 3, 6, True)
