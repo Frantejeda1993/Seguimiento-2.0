@@ -15,9 +15,18 @@ export interface ForecastConfig {
   minSalesMonths: number
   gapResetMonths: number
   youngMonths: number
+  /** Estacionalidad: perfil de los últimos 12 meses confirmado con los 12 anteriores. */
+  seasonal: boolean
+  seasonalMinRatios: number
+  seasonalClip: [number, number]
+  seasonalMinAmplitude: number
+  seasonalSkuMinMean: number
+  /** Cobertura desde hoy: meses ya pasados tras el último cerrado y fracción que queda del mes en curso. */
+  horizonOffset: number
+  firstFraction: number
 }
 
-export const defaultForecastConfig = (horizonMonths = 2): ForecastConfig => ({
+export const defaultForecastConfig = (horizonMonths = 2, seasonal = true): ForecastConfig => ({
   horizonMonths,
   phiUp: 0.5,
   phiDown: 1.0,
@@ -28,6 +37,13 @@ export const defaultForecastConfig = (horizonMonths = 2): ForecastConfig => ({
   minSalesMonths: 3,
   gapResetMonths: 6,
   youngMonths: 6,
+  seasonal,
+  seasonalMinRatios: 18,
+  seasonalClip: [0.3, 3.0],
+  seasonalMinAmplitude: 0.1,
+  seasonalSkuMinMean: 3.0,
+  horizonOffset: 0,
+  firstFraction: 1,
 })
 
 export const PATRON_LABELS = {
@@ -36,6 +52,7 @@ export const PATRON_LABELS = {
   NUEVO: 'Nuevo (<6 meses)',
   ESPORADICO: 'Esporádico',
   SIN_ROTACION: 'Sin rotación',
+  REFERENCIA: 'Nuevo con referencia',
 } as const
 
 export type Patron = (typeof PATRON_LABELS)[keyof typeof PATRON_LABELS]
@@ -48,14 +65,30 @@ export interface Forecast {
   tendenciaAbs: number
   tendenciaPct: number
   demandaH: number
+  /** Índice medio de los meses del horizonte (1 = sin ajuste estacional). */
+  factorEstacional: number
 }
 
-function horizonSum(f: (k: number) => number, H: number): number {
-  const full = Math.floor(H)
-  const frac = H - full
-  let total = 0
-  for (let k = 1; k <= full; k++) total += f(k)
-  return total + (frac > 1e-9 ? frac * f(full + 1) : 0)
+/**
+ * Pesos de los meses j (= último mes cerrado + j) para cubrir H meses desde hoy. Los `offset` meses
+ * ya pasados no cuentan, del mes en curso solo la fracción que queda (`first`) y el último mes lo que
+ * falte para completar H. Sin offset y con first = 1 equivale a sumar H meses completos.
+ */
+export function horizonWeights(H: number, offset = 0, first = 1): [number, number][] {
+  const out: [number, number][] = []
+  let left = H
+  let j = offset + 1
+  let w = Math.min(first, left)
+  out.push([j, w])
+  left -= w
+  j++
+  while (left > 1e-9) {
+    w = Math.min(1, left)
+    out.push([j, w])
+    left -= w
+    j++
+  }
+  return out
 }
 
 /** Índice desde el que la serie se considera reiniciada tras `gap` meses a cero. */
@@ -68,10 +101,144 @@ function restartIndex(s: number[], gap: number): number {
 
 const countPositive = (s: number[]): number => s.reduce((n, v) => n + (v > 0 ? 1 : 0), 0)
 const sum = (s: number[]): number => s.reduce((a, b) => a + b, 0)
+const mean = (s: number[]): number => sum(s) / s.length
+const mod12 = (x: number): number => ((x % 12) + 12) % 12
 
-/** Predice unidades en el horizonte con WMA y tendencia amortiguada. */
-export function forecastSku(monthly: readonly number[], cfg: ForecastConfig): Forecast {
-  let s = monthly.slice(-cfg.window)
+/** Índices estacionales por posición de los últimos 12 meses (0 = hace 12 meses). */
+export type SeasonalIndex = number[]
+export type FuenteEstacional = 'Artículo' | 'Marca' | 'Empresa'
+
+export type SeasonalMode = 'Auto' | 'Artículo' | 'Marca' | 'Empresa' | 'No'
+export const SEASONAL_MODES: SeasonalMode[] = ['Auto', 'Artículo', 'Marca', 'Empresa', 'No']
+
+/**
+ * Ratio de cada mes a su media móvil centrada de 12 meses: así una subida o bajada de fondo
+ * (lanzamientos, crecimiento) no se confunde con temporada. El índice de cada posición es la
+ * mediana de sus ratios. La correlación r entre el último año de ratios y el anterior mide si el
+ * patrón se repite; el índice se encoge hacia 1 en proporción a r (r <= 0: sin ajuste).
+ */
+export function seasonalProfile(monthly: readonly number[], cfg: ForecastConfig): { si: SeasonalIndex | null; r: number } {
+  const s = monthly
+  const n = s.length
+  if (n < 12 + cfg.seasonalMinRatios) return { si: null, r: 0 }
+  const ratio = new Array<number>(n).fill(NaN)
+  for (let t = 6; t < n - 6; t++) {
+    let mid = 0
+    for (let k = t - 5; k < t + 6; k++) mid += s[k]
+    const c = (0.5 * s[t - 6] + mid + 0.5 * s[t + 6]) / 12
+    if (c > 0) ratio[t] = s[t] / c
+  }
+  const pos = (t: number) => mod12(t - (n - 12))
+  const last = n - 7
+  const y1 = new Array<number>(12).fill(NaN)
+  const y2 = new Array<number>(12).fill(NaN)
+  for (let t = 0; t < n; t++) {
+    if (Number.isNaN(ratio[t])) continue
+    if (t > last - 12) y1[pos(t)] = ratio[t]
+    else if (t > last - 24) y2[pos(t)] = ratio[t]
+  }
+  const x: number[] = []
+  const y: number[] = []
+  for (let p = 0; p < 12; p++) {
+    if (!Number.isNaN(y1[p]) && !Number.isNaN(y2[p])) {
+      x.push(y1[p])
+      y.push(y2[p])
+    }
+  }
+  if (x.length < 6) return { si: null, r: 0 }
+  if (varPop(x) === 0 || varPop(y) === 0) return { si: null, r: 0 }
+  const mx = mean(x)
+  const my = mean(y)
+  let sxy = 0
+  let sxx = 0
+  let syy = 0
+  for (let i = 0; i < x.length; i++) {
+    sxy += (x[i] - mx) * (y[i] - my)
+    sxx += (x[i] - mx) ** 2
+    syy += (y[i] - my) ** 2
+  }
+  const r = sxy / Math.sqrt(sxx * syy)
+  if (!(r > 0)) return { si: null, r }
+  const raw = new Array<number>(12).fill(1)
+  for (let p = 0; p < 12; p++) {
+    const vals: number[] = []
+    for (let t = 0; t < n; t++) if (pos(t) === p && !Number.isNaN(ratio[t])) vals.push(ratio[t])
+    if (vals.length) raw[p] = median(vals)
+  }
+  const [lo, hi] = cfg.seasonalClip
+  const clip = (v: number) => Math.min(hi, Math.max(lo, v))
+  const c1 = raw.map((v) => clip(1 + r * (v - 1)))
+  const mc = mean(c1)
+  const si = c1.map((v) => clip(v / mc))
+  if (Math.max(...si.map((v) => Math.abs(v - 1))) < cfg.seasonalMinAmplitude) return { si: null, r }
+  return { si, r }
+}
+
+/**
+ * Perfil por SKU. En modo 'Auto': el propio si vende lo bastante, si no el de su marca y si no el
+ * de la empresa. 'Artículo', 'Marca' y 'Empresa' fuerzan ese perfil (si existe) y 'No' lo desactiva.
+ * `filas` sustituye la serie propia de algunos SKU (historial heredado) sin tocar marca y empresa.
+ */
+export function seasonalProfiles(
+  matrix: ReadonlyMap<string, readonly number[]>, marcaOf: (sku: string) => string | null, cfg: ForecastConfig,
+  modos: Record<string, SeasonalMode> = {}, filas: ReadonlyMap<string, readonly number[]> = new Map(),
+): Map<string, { si: SeasonalIndex; fuente: FuenteEstacional }> {
+  const out = new Map<string, { si: SeasonalIndex; fuente: FuenteEstacional }>()
+  if (!cfg.seasonal || matrix.size === 0) return out
+  const byBrand = new Map<string, number[]>()
+  let total: number[] | null = null
+  for (const [sku, row] of matrix) {
+    total = total ? total.map((v, i) => v + row[i]) : [...row]
+    const m = marcaOf(sku)
+    if (m === null) continue
+    const acc = byBrand.get(m)
+    byBrand.set(m, acc ? acc.map((v, i) => v + row[i]) : [...row])
+  }
+  const brands = new Map([...byBrand].map(([m, row]) => [m, seasonalProfile(row, cfg).si]))
+  const glob = total ? seasonalProfile(total, cfg).si : null
+  const rows = new Map<string, readonly number[]>(matrix)
+  for (const [sku, row] of filas) rows.set(sku, row)
+  for (const [sku, row] of rows) {
+    const modo = modos[sku] ?? 'Auto'
+    if (modo === 'No') continue
+    if (modo === 'Artículo' || (modo === 'Auto' && mean(row.slice(-12)) >= cfg.seasonalSkuMinMean)) {
+      const own = seasonalProfile(row, cfg).si
+      if (own) { out.set(sku, { si: own, fuente: 'Artículo' }); continue }
+      if (modo === 'Artículo') continue
+    }
+    const m = marcaOf(sku)
+    const b = m === null ? null : brands.get(m) ?? null
+    if ((modo === 'Auto' || modo === 'Marca') && b) { out.set(sku, { si: b, fuente: 'Marca' }); continue }
+    if ((modo === 'Auto' || modo === 'Empresa') && glob) out.set(sku, { si: glob, fuente: 'Empresa' })
+  }
+  return out
+}
+
+/** Meses desde la primera venta (incluido el de la venta); 0 si nunca ha vendido. */
+export function monthsSinceFirstSale(row: readonly number[]): number {
+  const i = row.findIndex((v) => v > 0)
+  return i < 0 ? 0 : row.length - i
+}
+
+/**
+ * Demanda de un artículo nuevo apoyada en otro parecido: el peso del parecido baja linealmente
+ * hasta desaparecer cuando el nuevo tiene `fullMonths` meses propios.
+ */
+export function blendReference(own: number, ref: number, factor: number, nOwn: number, fullMonths = 6): [number, number] {
+  const w = Math.min(nOwn, fullMonths) / fullMonths
+  return [w * own + (1 - w) * factor * ref, 1 - w]
+}
+
+/**
+ * Predice unidades en el horizonte con WMA y tendencia amortiguada. Con `seasonal` la serie se
+ * desestacionaliza, se prevé el nivel de un mes medio y cada mes del horizonte se multiplica por
+ * el índice del mismo mes del año anterior.
+ */
+export function forecastSku(monthly: readonly number[], cfg: ForecastConfig, seasonal: SeasonalIndex | null = null): Forecast {
+  const raw = monthly
+  const n0 = raw.length
+  const full = seasonal ? raw.map((v, i) => v / seasonal[mod12(i - (n0 - 12))]) : raw
+  let s = full.slice(-cfg.window)
   const H = cfg.horizonMonths
   const out: Forecast = {
     patron: PATRON_LABELS.SIN_ROTACION,
@@ -81,6 +248,7 @@ export function forecastSku(monthly: readonly number[], cfg: ForecastConfig): Fo
     tendenciaAbs: 0,
     tendenciaPct: 0,
     demandaH: 0,
+    factorEstacional: 1,
   }
   if (s.length === 0 || sum(s) <= 0) return out
 
@@ -96,7 +264,8 @@ export function forecastSku(monthly: readonly number[], cfg: ForecastConfig): Fo
   if (reactivado && (n < 3 || ms < 3)) return { ...out, patron: PATRON_LABELS.ESPORADICO }
   if (young && n <= 2) {
     // Con 1-2 meses de historia sólo se cubren tantos meses como se han observado.
-    const lvl = sum(s) / n
+    // Sin ajuste estacional: dos meses no bastan para separar temporada y lanzamiento.
+    const lvl = sum(raw.slice(-n)) / n
     return { ...out, patron: PATRON_LABELS.NUEVO, nivel: lvl, demandaH: lvl * Math.min(H, n) }
   }
   if (ms < cfg.minSalesMonths) return { ...out, patron: PATRON_LABELS.ESPORADICO }
@@ -135,7 +304,14 @@ export function forecastSku(monthly: readonly number[], cfg: ForecastConfig): Fo
     const r2 = 1 - ssRes / ssTot
     if (r2 >= cfg.trendR2Min) b = sl * (sl < 0 ? cfg.phiDown : cfg.phiUp)
   }
-  const dem = horizonSum((j) => Math.max(0, wma + b * (lag + j)), H)
+  const si = seasonal ? (j: number) => seasonal[(j - 1) % 12] : () => 1
+  const pesos = horizonWeights(H, cfg.horizonOffset, cfg.firstFraction)
+  let dem = 0
+  let fe = 0
+  for (const [j, w] of pesos) {
+    dem += w * Math.max(0, wma + b * (lag + j)) * si(j)
+    fe += w * si(j)
+  }
   const patron = reactivado ? PATRON_LABELS.REACTIVADO : young ? PATRON_LABELS.NUEVO : PATRON_LABELS.MADURO
   return {
     ...out,
@@ -144,6 +320,7 @@ export function forecastSku(monthly: readonly number[], cfg: ForecastConfig): Fo
     tendenciaAbs: b,
     tendenciaPct: wma > 0 ? b / wma : 0,
     demandaH: dem,
+    factorEstacional: fe / H,
   }
 }
 
@@ -187,6 +364,19 @@ export interface MotivoInput {
   pendienteRecibir: number
   mesesCompra: number
   tendencia: string
+  factorEstacional?: number
+  fuenteEstacional?: FuenteEstacional | ''
+  referencia?: string
+}
+
+/** Frase sobre el ajuste estacional si cambia la demanda al menos un 5 %. */
+function temporadaMsg(r: MotivoInput): string {
+  const fuente = r.fuenteEstacional ?? ''
+  const factor = r.factorEstacional ?? 1
+  if (!fuente || Math.abs(factor - 1) < 0.05) return ''
+  const que = factor > 1 ? 'más' : 'menos'
+  const origen = { Artículo: 'del artículo', Marca: 'de la marca', Empresa: 'de toda la empresa' }[fuente]
+  return ` Temporada: estos meses suelen vender un ${pyFixed0(Math.abs(factor - 1) * 100)} % ${que} que un mes medio (perfil ${origen}).`
 }
 
 /** Explicación en texto de la recomendación (`build_motivo`). */
@@ -216,17 +406,20 @@ export function buildMotivo(r: MotivoInput): string {
     revisar = ' [REVISAR: Reactivado tras +6 meses sin compras; validar si la venta reciente fue puntual o recurrente antes de cursar pedido].'
   } else if (p === PATRON_LABELS.ESPORADICO) {
     revisar = ' [REVISAR: Demanda esporádica (<3 meses con venta en el último año); confirmar necesidad con cliente antes de comprar].'
+  } else if (p === PATRON_LABELS.REFERENCIA) {
+    revisar = ' [REVISAR: Previsión apoyada en un artículo de referencia; confirmar que se comportará igual antes de pedir].'
   }
 
+  const temporada = temporadaMsg(r) + (r.referencia ? ` Referencia: ${r.referencia}.` : '')
   if (r.pedido > 0) {
     return (
       `Comprar ${pyFixed0(r.pedido)}: demanda prevista ${pyFixed0(r.demandaH)} uds en ${pyG(r.mesesCompra)} meses (${r.tendencia}), ` +
       `pendiente servir ${pyFixed0(r.pendienteServir)}, disponible teórico ${pyFixed0(disp)} (stock ${pyFixed0(r.stock)} + recibir ${pyFixed0(r.pendienteRecibir)} - servir ${pyFixed0(r.pendienteServir)}).` +
-      suffixF + revisar
+      temporada + suffixF + revisar
     )
   }
   if (p === PATRON_LABELS.ESPORADICO) {
     return `Ventas esporádicas (<3 meses con venta en 12): sin compra automática.${suffixF}${f > 0 ? revisar : ''}`
   }
-  return `No comprar: disponible teórico ${pyFixed0(disp)} cubre la demanda prevista de ${pyFixed0(r.demandaH)} uds.${suffixF}${f > 0 ? revisar : ''}`
+  return `No comprar: disponible teórico ${pyFixed0(disp)} cubre la demanda prevista de ${pyFixed0(r.demandaH)} uds.${temporada}${suffixF}${f > 0 ? revisar : ''}`
 }

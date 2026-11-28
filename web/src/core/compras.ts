@@ -4,9 +4,10 @@
 import type { Datasets, StockRow, Venta } from './columns'
 import {
   buildMotivo, calcularPedido, defaultForecastConfig, forecastSku, isDescatalogadoOObsoleto, PATRON_LABELS,
+  blendReference, monthsSinceFirstSale, seasonalProfiles, type FuenteEstacional, type SeasonalMode,
   tendenciaLabel, type Forecast,
 } from './forecast'
-import { KahanAcc, median } from './num'
+import { KahanAcc, median, pyFixed0 } from './num'
 import { parseDate, period, periodOfDate, type Period } from './periods'
 
 export type Alerta = '' | 'FALTANTE_DO' | 'LIQUIDACION' | 'REVISAR'
@@ -34,6 +35,14 @@ export interface CompraRow {
   demanda12M: number
   demandaPrevista: number
   demandaMensual: number
+  /** Índice estacional medio de los meses de compra (1 = sin ajuste). */
+  factorEstacional: number
+  /** De dónde sale el perfil estacional: '' si no se ha ajustado. */
+  fuenteEstacional: FuenteEstacional | ''
+  /** Índices estacionales aplicados por posición de los últimos 12 meses (null: sin temporada). */
+  perfil: number[] | null
+  /** Texto de la referencia aplicada ('' si no hay). */
+  referencia: string
   tendenciaPct: number
   tendencia: string
   patron: string
@@ -61,6 +70,8 @@ export interface ComprasResult {
   invalidMarginRows: number
   horizonMonths: number
   year: number
+  /** Periodo que cubre el pedido (meses de compra por defecto), en fechas ISO. */
+  cobertura: { desde: string; hasta: string }
 }
 
 /** Margen a fracción; escala decidida por la mediana; fuera de ±100% → NaN. */
@@ -170,6 +181,21 @@ export interface ComprasOptions {
   today: Date
   /** Meses de compra específicos por marca; las demás usan `horizonMonths`. */
   horizonByMarca?: Record<string, number>
+  /** Ajustar la previsión por temporada (por defecto, sí). */
+  seasonal?: boolean
+  /** Prever solo lo que queda del mes en curso (por defecto, sí). */
+  prorratearMesEnCurso?: boolean
+  /** Modo de temporada por artículo (por defecto 'Auto'). */
+  modosTemporada?: Record<string, SeasonalMode>
+  /** Artículo de referencia para artículos nuevos. */
+  referencias?: Record<string, Referencia>
+}
+
+export interface Referencia {
+  /** 'sustituye': hereda el historial; 'parecido': usa su previsión × factor hasta tener 6 meses propios. */
+  tipo: 'sustituye' | 'parecido'
+  ref: string
+  factor?: number
 }
 
 export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasResult {
@@ -246,12 +272,32 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
     }
   }
 
+  const seasonal = opts.seasonal ?? true
+  // Del mes en curso solo se prevé lo que queda: lo vendido ya está descontado del stock.
+  const diasMes = new Date(opts.today.getFullYear(), opts.today.getMonth() + 1, 0).getDate()
+  const cobertura = opts.prorratearMesEnCurso === false ? {} : {
+    horizonOffset: Math.max(0, todayP - (cutoff + 1)),
+    firstFraction: (diasMes - opts.today.getDate() + 1) / diasMes,
+  }
   const cfgCache = new Map<number, ReturnType<typeof defaultForecastConfig>>()
   const cfgFor = (h: number) => {
     let c = cfgCache.get(h)
-    if (!c) cfgCache.set(h, (c = defaultForecastConfig(h)))
+    if (!c) cfgCache.set(h, (c = { ...defaultForecastConfig(h, seasonal), ...cobertura }))
     return c
   }
+  const refs = Object.entries(opts.referencias ?? {}).filter(([k, r]) => r.ref && r.ref !== k)
+  const vacia = new Array<number>(matrixLen).fill(0)
+  // "Sustituye a": el artículo nuevo hereda el historial del antiguo.
+  const filas = new Map<string, number[]>()
+  for (const [k, r] of refs) {
+    const refRow = matrix.get(r.ref)
+    if (r.tipo !== 'sustituye' || !refRow) continue
+    const own = matrix.get(k) ?? vacia
+    filas.set(k, own.map((v, i) => v + refRow[i]))
+  }
+  const serieOf = (sku: string): number[] => filas.get(sku) ?? matrix.get(sku) ?? []
+  const perfiles = seasonalProfiles(matrix, (sku) => marca.get(sku) ?? null, cfgFor(H), opts.modosTemporada ?? {}, filas)
+  const refBy = new Map(refs)
   const rows: CompraRow[] = skus.map((sku) => {
     const st = stockAgg.get(sku)
     const stock = st?.stock ?? 0
@@ -275,8 +321,23 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
 
     const marcaSku = marca.get(sku) ?? null
     const h = (marcaSku !== null ? opts.horizonByMarca?.[marcaSku] : undefined) ?? H
-    const serie = matrix.get(sku) ?? []
-    const fc: Forecast = forecastSku(serie, cfgFor(h))
+    const serie = serieOf(sku)
+    const perfil = perfiles.get(sku)
+    let fc: Forecast = forecastSku(serie, cfgFor(h), perfil?.si ?? null)
+    let referencia = ''
+    const rf = refBy.get(sku)
+    if (rf?.tipo === 'sustituye' && filas.has(sku)) {
+      referencia = `sustituye a ${rf.ref}, se suma su historial`
+    } else if (rf?.tipo === 'parecido' && matrix.has(rf.ref)) {
+      const factor = rf.factor ?? 1
+      const refFc = forecastSku(serieOf(rf.ref), cfgFor(h), perfiles.get(rf.ref)?.si ?? null)
+      const [dem, peso] = blendReference(fc.demandaH, refFc.demandaH, factor, monthsSinceFirstSale(serie))
+      if (peso > 0) {
+        fc = { ...fc, demandaH: dem, patron: PATRON_LABELS.REFERENCIA }
+        referencia = `parecido a ${rf.ref} al ${pyFixed0(factor * 100)} %, con un peso del ${pyFixed0(peso * 100)} %`
+      }
+    }
+    const fuenteEstacional = perfil && fc.factorEstacional !== 1 ? perfil.fuente : ''
     const comprable = !isDescatalogadoOObsoleto(estado)
     const ped = calcularPedido(fc, stock, pendienteRecibir, cartera, reservas, comprable)
     const demandaMensual = fc.demandaH / h
@@ -284,7 +345,8 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
 
     const faltante = Math.max(0, -disponibleTeorico)
     const isRevisar =
-      fc.patron === PATRON_LABELS.NUEVO || fc.patron === PATRON_LABELS.REACTIVADO || fc.patron === PATRON_LABELS.ESPORADICO
+      fc.patron === PATRON_LABELS.NUEVO || fc.patron === PATRON_LABELS.REACTIVADO || fc.patron === PATRON_LABELS.ESPORADICO ||
+      fc.patron === PATRON_LABELS.REFERENCIA
     const alerta: Alerta = !comprable && faltante > 0
       ? 'FALTANTE_DO'
       : !comprable && (stock > 0 || disponibleTeorico > 0)
@@ -320,6 +382,10 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
       demanda12M: demanda12.get(sku) ?? 0,
       demandaPrevista: fc.demandaH,
       demandaMensual,
+      factorEstacional: fc.factorEstacional,
+      fuenteEstacional,
+      perfil: fuenteEstacional && perfil ? perfil.si : null,
+      referencia,
       tendenciaPct: fc.tendenciaPct,
       tendencia,
       patron: fc.patron,
@@ -333,6 +399,7 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
       motivo: buildMotivo({
         estado, disponible: disponibleTeorico, stock, patron: fc.patron, mesesActivos: fc.nMeses,
         pedido: ped.pedido, demandaH: fc.demandaH, pendienteServir, pendienteRecibir, mesesCompra: h, tendencia,
+        factorEstacional: fc.factorEstacional, fuenteEstacional, referencia,
       }),
       ventasAnio: [
         ventasAnio.get(`${sku}\u0000${year - 2}`) ?? 0,
@@ -343,5 +410,15 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
     }
   })
 
-  return { rows, cutoff, invalidMarginRows: invalid, horizonMonths: H, year }
+  return { rows, cutoff, invalidMarginRows: invalid, horizonMonths: H, year, cobertura: coberturaDe(opts.today, H) }
+}
+
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+/** Desde hoy hasta hoy + H meses (los decimales de H se cuentan como fracción de 30 días). */
+function coberturaDe(today: Date, H: number): { desde: string; hasta: string } {
+  const full = Math.floor(H)
+  const hasta = new Date(today.getFullYear(), today.getMonth() + full, today.getDate())
+  hasta.setDate(hasta.getDate() + Math.round((H - full) * 30))
+  return { desde: iso(today), hasta: iso(hasta) }
 }

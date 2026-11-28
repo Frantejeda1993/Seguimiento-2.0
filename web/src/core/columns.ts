@@ -4,6 +4,11 @@
  * y `get_zona_column` de la referencia Python.
  */
 import { toNumber, toNumber0 } from './num'
+import { parseDate } from './periods'
+
+/** Columnas de fecha de factura (opcional): da el día de cada venta para comparar "hasta el mismo día". */
+export const FECHA_ALIASES = ['Fecha Factura', 'Fecha_Factura', 'Fecha Facturacion', 'Fecha Facturación', 'Fecha',
+  'Date', 'Fecha Albarán', 'Fecha Albaran']
 
 export type RawRow = Record<string, unknown>
 
@@ -144,6 +149,8 @@ export interface Venta {
   margenRaw: number
   /** Valor crudo de la columna de zona, o null si no hay columna o celda vacía. */
   zona: unknown
+  /** Día del mes de la factura, si el fichero trae fecha; null si no. */
+  dia: number | null
 }
 
 export interface StockRow {
@@ -239,6 +246,8 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
   const sc = Object.fromEntries(Object.entries(s.resolved).map(([k, c]) => [k, sh.original(c)]))
   const zonaNorm = detectZonaColumn(vHeaders)
   const zonaCol = zonaNorm ? vh.original(zonaNorm) : null
+  const fechaNorm = findColumn(vHeaders, FECHA_ALIASES)
+  const fechaCol = fechaNorm ? vh.original(fechaNorm) : null
 
   const ventas: Venta[] = []
   for (const r of ventasRaw) {
@@ -257,6 +266,7 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
       unidades: toNumber0(r[vc['Unidades Venta']]),
       margenRaw: toNumber(r[vc['Margen']]),
       zona: zonaCol ? (isBlank(r[zonaCol]) ? null : r[zonaCol]) : null,
+      dia: fechaCol ? diaDe(r[fechaCol], r[vc['Año Factura']], r[vc['Mes Factura']]) : null,
     })
   }
 
@@ -317,4 +327,11 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
   }
 
   return { ventas, stock, hasTotalPendiente: totalCol !== null, recepciones, inventario }
+}
+
+/** Día de la fecha si coincide con el año y mes de factura; null si no se puede leer. */
+function diaDe(fecha: unknown, anio: unknown, mes: unknown): number | null {
+  const d = parseDate(fecha)
+  if (!d) return null
+  return d.getFullYear() === Math.trunc(toNumber(anio)) && d.getMonth() + 1 === Math.trunc(toNumber(mes)) ? d.getDate() : null
 }

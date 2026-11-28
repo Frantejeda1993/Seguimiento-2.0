@@ -2,6 +2,7 @@
 Inventory Management System - Core Module
 Replicates Excel functionality with improved performance
 """
+import calendar
 
 import pandas as pd
 import numpy as np
@@ -153,8 +154,14 @@ class InventoryManager:
     Replicates the Excel SEGUIMIENTO functionality.
     """
 
-    def __init__(self, meses_compras: float = 2, today: date | datetime | None = None):
+    def __init__(self, meses_compras: float = 2, today: date | datetime | None = None, ajuste_estacional: bool = True):
         self.meses_compras = float(meses_compras)
+        self.ajuste_estacional = bool(ajuste_estacional)
+        # Del mes en curso solo se prevé lo que queda (lo vendido ya está descontado del stock).
+        self.prorratear_mes_en_curso = True
+        # Ajustes por artículo (los fija el usuario): modo de temporada y artículo de referencia.
+        self.modos_temporada: dict[str, str] = {}
+        self.referencias: dict[str, dict] = {}
         self.today = today or date.today()
         self.current_month = self.today.month
         self.current_year = self.today.year
@@ -334,7 +341,8 @@ class InventoryManager:
     ) -> pd.DataFrame:
         """Calcula los pedidos propuestos a partir de la previsión de demanda."""
         from forecasting import (ForecastConfig, build_monthly_matrix, build_motivo,
-                                 calcular_pedido, closed_end, forecast_sku, tendencia_label,
+                                 blend_reference, calcular_pedido, closed_end, forecast_sku, months_since_first_sale,
+                                 seasonal_profiles, tendencia_label, PATRON_LABELS,
                                  is_descatalogado_o_obsoleto)
         if self.ventas_df is None or self.stock_df is None:
             raise ValueError("Sales and stock data must be loaded first")
@@ -366,10 +374,35 @@ class InventoryManager:
         legacy=self._calculate_sales_metrics(compras.copy(),ventas)
         sales_columns = [c for c in legacy.columns if c.startswith('Ventas ') or c.startswith('Promedio ')]
         compras[sales_columns] = legacy[sales_columns]
-        matrix=build_monthly_matrix(ventas,self.recepciones_df,cutoff); cfg=ForecastConfig(horizon_months=self.meses_compras)
+        matrix=build_monthly_matrix(ventas,self.recepciones_df,cutoff); cfg=ForecastConfig(horizon_months=self.meses_compras,seasonal=self.ajuste_estacional,**self._cobertura(cutoff))
         matrix_values = {sku: values for sku, values in zip(matrix.index, matrix.to_numpy())}
-        records = [forecast_sku(matrix_values.get(sku, np.array([])), cfg) for sku in compras.SKU]
-        fcdf=pd.DataFrame(records); compras['Meses activos']=fcdf.n_meses; compras['Meses con venta 12M']=fcdf.meses_con_venta; compras['Demanda prevista meses de compra']=fcdf.demanda_H; compras['Demanda mensual prevista']=fcdf.demanda_H/self.meses_compras; compras['Tendencia %/mes']=fcdf.tendencia_pct; compras['Tendencia']=fcdf.tendencia_pct.map(tendencia_label); compras['Patrón demanda']=fcdf.patron
+        refs = {k: r for k, r in self.referencias.items() if r.get('ref') and r['ref'] != k}
+        vacia = np.zeros(matrix.shape[1])
+        # "Sustituye a": el artículo nuevo hereda el historial del antiguo.
+        filas = {k: matrix_values.get(k, vacia) + matrix_values[r['ref']]
+                 for k, r in refs.items() if r.get('tipo') == 'sustituye' and r['ref'] in matrix_values}
+        serie = lambda sku: filas.get(sku, matrix_values.get(sku, np.array([])))
+        marcas = dict(zip(compras.SKU, compras.Marca))
+        perfiles = seasonal_profiles(matrix, marcas, cfg, self.modos_temporada, filas)
+        records = [forecast_sku(serie(sku), cfg, perfiles.get(sku, (None, ''))[0]) for sku in compras.SKU]
+        textos = {}
+        for k, r in refs.items():
+            if r.get('tipo') == 'sustituye':
+                if k in filas: textos[k] = f"sustituye a {r['ref']}, se suma su historial"
+                continue
+            if r['ref'] not in matrix_values: continue
+            pos = np.flatnonzero(compras.SKU.to_numpy() == k)
+            if not len(pos): continue
+            i = int(pos[0]); fc = records[i]
+            factor = float(r.get('factor', 1.0))
+            ref_fc = forecast_sku(serie(r['ref']), cfg, perfiles.get(r['ref'], (None, ''))[0])
+            dem, peso = blend_reference(fc['demanda_H'], ref_fc['demanda_H'], factor, months_since_first_sale(serie(k)))
+            if peso <= 0: continue
+            records[i] = {**fc, 'demanda_H': dem, 'patron': PATRON_LABELS['REFERENCIA']}
+            textos[k] = f"parecido a {r['ref']} al {factor * 100:.0f} %, con un peso del {peso * 100:.0f} %"
+        fcdf=pd.DataFrame(records); compras['Estacionalidad']=fcdf.factor_estacional
+        compras['Referencia']=compras.SKU.map(textos).fillna('')
+        compras['Perfil estacional']=[perfiles.get(sku,(None,''))[1] if f!=1 else '' for sku,f in zip(compras.SKU,fcdf.factor_estacional)]; compras['Meses activos']=fcdf.n_meses; compras['Meses con venta 12M']=fcdf.meses_con_venta; compras['Demanda prevista meses de compra']=fcdf.demanda_H; compras['Demanda mensual prevista']=fcdf.demanda_H/self.meses_compras; compras['Tendencia %/mes']=fcdf.tendencia_pct; compras['Tendencia']=fcdf.tendencia_pct.map(tendencia_label); compras['Patrón demanda']=fcdf.patron
         compras['Demanda 12M']=compras.SKU.map(recent.groupby('Artículo')['Unidades Venta'].sum()).fillna(0)
         comprable_mask = ~compras['Estado'].map(is_descatalogado_o_obsoleto)
         vals = [calcular_pedido(fc, stock, recibir, cartera, reservas, comprable) for fc, stock, recibir, cartera, reservas, comprable in zip(records, compras['Stock'].to_numpy(), compras['Pendiente Recibir'].to_numpy(), compras['Cartera'].to_numpy(), compras['Reservas'].to_numpy(), comprable_mask.to_numpy())]
@@ -379,7 +412,7 @@ class InventoryManager:
         faltante = np.maximum(0, -compras['Disponible Teorico'])
         has_stock = (compras['Stock'] > 0) | (compras['Disponible Teorico'] > 0)
         patron = compras['Patrón demanda'].astype(str)
-        is_revisar = patron.isin(['Nuevo (<6 meses)', 'Reactivado tras inactividad', 'Esporádico', 'NUEVO', 'REACTIVADO', 'ESPORADICO'])
+        is_revisar = patron.isin(['Nuevo (<6 meses)', 'Reactivado tras inactividad', 'Esporádico', 'Nuevo con referencia', 'NUEVO', 'REACTIVADO', 'ESPORADICO', 'REFERENCIA'])
         compras['Alerta']=np.select(
             [
                 do & (faltante > 0),
@@ -397,6 +430,15 @@ class InventoryManager:
         precio_venta.loc[sin_venta] = compras.loc[sin_venta, 'Precio Compra'] / (1.0 - factor_margen.loc[sin_venta])
         compras['MARGEN PEDIDO'] = compras['PEDIDO'] * precio_venta * factor_margen
         self.compras_df=compras; return compras
+
+    def _cobertura(self, cutoff) -> dict:
+        """Meses ya pasados desde el último cerrado y fracción que queda del mes en curso."""
+        if not self.prorratear_mes_en_curso:
+            return {}
+        hoy = pd.Period(self.today, freq='M')
+        offset = max(0, (hoy - (cutoff + 1)).n)
+        dias = calendar.monthrange(self.today.year, self.today.month)[1]
+        return {'horizon_offset': offset, 'first_fraction': (dias - self.today.day + 1) / dias}
 
     # ------------------------------------------------------------------
     # Private helpers

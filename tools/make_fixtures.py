@@ -62,6 +62,11 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     raw = {k: _norm(pd.read_excel(data / f)) for k, f in FILES.items()}
+    # Historial antiguo opcional ("1 - Estadistica de ventas 2.xlsx", ...): se añade a las ventas.
+    extra = sorted(p for p in data.glob('1 - Estadistica de ventas*.xlsx') if p.name != FILES['ventas'])
+    if extra:
+        raw['ventas'] = pd.concat([*(_norm(pd.read_excel(p)) for p in extra), raw['ventas']], ignore_index=True)
+        print('historial añadido:', ', '.join(p.name for p in extra))
     ventas, stock, rec, inv = raw['ventas'], raw['stock'], raw['recepciones'], raw['inventario']
 
     # 1) Muestra estratificada usando el cálculo de referencia.

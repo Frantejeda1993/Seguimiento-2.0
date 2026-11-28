@@ -47,6 +47,34 @@ service cloud.firestore {
       allow write: if autorizado() && doc == 'actual';
     }
 
+    // Última subida: qué fichero hay de cada tipo (ventas, stock, recepciones, inventario).
+    match /ultima_subida/{doc} {
+      allow read: if autorizado();
+      allow write: if autorizado() && doc == 'actual';
+    }
+
+    // Contenido de los ficheros, en trozos de menos de 1 MB. El id es {hash}_{n}.
+    match /ficheros_partes/{id} {
+      allow read: if autorizado();
+      allow delete: if autorizado();
+      allow create, update: if autorizado()
+        && request.resource.data.keys().hasOnly(['hash', 'i', 'datos'])
+        && request.resource.data.hash is string
+        && request.resource.data.hash.matches('^[0-9a-f]{64}$')
+        && request.resource.data.i is int && request.resource.data.i >= 0
+        && id == request.resource.data.hash + '_' + string(request.resource.data.i)
+        && request.resource.data.datos is bytes
+        && request.resource.data.datos.size() <= 1000000;
+    }
+
+    // Ajustes por artículo (modo de temporada y artículo de referencia), compartidos.
+    match /ajustes/{doc} {
+      allow read: if autorizado();
+      allow write: if autorizado() && doc == 'articulos'
+        && request.resource.data.keys().hasOnly(['temporada', 'referencias', 'actualizadoPor', 'actualizadoEn'])
+        && request.resource.data.actualizadoPor == correo();
+    }
+
     // Todo lo demás, cerrado.
     match /{document=**} {
       allow read, write: if false;

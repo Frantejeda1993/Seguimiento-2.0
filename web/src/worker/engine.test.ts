@@ -1,3 +1,4 @@
+import { strFromU8, unzipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { readXlsx } from '../core/xlsx'
 import { writeXlsx } from '../core/xlsxWrite'
@@ -49,6 +50,19 @@ describe('Engine', () => {
     expect(row['Valor pedido final']).toBeCloseTo(120)
     // 12 uds × 20 €/ud de venta × 30% = 72 €
     expect(row['Margen pedido final']).toBeCloseTo(72)
+  })
+
+  it('exportación completa: pedido, clientes y zonas', () => {
+    const bytes = engine.exportPedido({ skus: ['A', 'B'], pedidoFinal: {}, notas: {}, soloConPedido: false, completo: true })
+    const files = Object.keys(unzipSync(bytes))
+    expect(files.filter((f) => /^xl\/worksheets\/sheet\d+\.xml$/.test(f))).toHaveLength(3)
+    expect(strFromU8(unzipSync(bytes)['xl/workbook.xml'])).toMatch(/Pedido[\s\S]*Clientes[\s\S]*Zonas/)
+  })
+
+  it('dashboard y artículos que suben o bajan por cliente', () => {
+    expect(engine.dashboard(['MARCA1']).mes.actual.importe).toBe(200)
+    const d = engine.drivers({ tipo: 'cliente', ids: ['1'] })
+    expect(d.up.map((x) => x.articulo)).toEqual(['A'])
   })
 
   it('pide asignar columnas cuando faltan', () => {

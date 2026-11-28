@@ -1,0 +1,202 @@
+/**
+ * Seguimiento de clientes o de zonas: ranking, ABC, tendencia y comparación con el año
+ * anterior, con tabla virtualizada, filtros instantáneos y detalle con los artículos que
+ * más suben y bajan.
+ */
+import { useEffect, useMemo, useState } from 'react'
+import type { ClienteRow, SeguimientoResult, SeguimientoRow, ZonaRow } from '../core/clientes'
+import type { EngineClient } from '../worker/client'
+import type { Drivers } from '../worker/engine'
+import { Kpi, RankBars } from './charts'
+import { fmtDec, fmtEur0, fmtInt, fmtPeriod } from './format'
+import { VirtualTable, type Column } from './VirtualTable'
+
+type Kind = 'clientes' | 'zonas'
+type Row = ClienteRow | ZonaRow
+
+const pct = (v: number | null) => (v === null ? 'nuevo' : `${v > 0 ? '+' : ''}${fmtDec(v)} %`)
+const pctCls = (v: number | null) => (v === null ? 'muted' : v > 0.5 ? 'pos' : v < -0.5 ? 'neg' : '')
+const idOf = (kind: Kind, r: Row) => (kind === 'clientes' ? (r as ClienteRow).cod : (r as ZonaRow).zona)
+const nameOf = (kind: Kind, r: Row) => (kind === 'clientes' ? (r as ClienteRow).cliente ?? (r as ClienteRow).cod : (r as ZonaRow).zona)
+
+export function Seguimiento({ kind, data, client }: { kind: Kind; data: SeguimientoResult<Row>; client: EngineClient }) {
+  const [q, setQ] = useState('')
+  const [zona, setZona] = useState('')
+  const [tendencia, setTendencia] = useState('')
+  const [abc, setAbc] = useState<'' | 'A' | 'B' | 'C'>('')
+  const [sel, setSel] = useState<string | null>(null)
+  const anio = Math.floor(data.end / 12)
+
+  const zonas = useMemo(() => (kind === 'clientes' ? [...new Set(data.rows.map((r) => (r as ClienteRow).zona))].sort() : []), [kind, data])
+  const tendencias = useMemo(() => [...new Set(data.rows.map((r) => r.tendencia))].sort(), [data])
+  const rows = useMemo(() => {
+    const t = q.trim().toLowerCase()
+    return data.rows.filter((r) => {
+      if (zona && (r as ClienteRow).zona !== zona) return false
+      if (tendencia && r.tendencia !== tendencia) return false
+      if (abc && r.abc !== abc) return false
+      if (!t) return true
+      return idOf(kind, r).toLowerCase().includes(t) || nameOf(kind, r).toLowerCase().includes(t) ||
+        (kind === 'clientes' && (r as ClienteRow).zona.toLowerCase().includes(t))
+    })
+  }, [data, q, zona, tendencia, abc, kind])
+
+  const k = useMemo(() => {
+    let ytd = 0
+    let ytdPy = 0
+    let activos = 0
+    let inactivos = 0
+    for (const r of data.rows) {
+      ytd += r.ytd
+      ytdPy += r.ytdPy
+      if (r.l3m > 0) activos++
+      if (r.tendencia === 'Inactivo' || r.tendencia === 'Sin compra reciente') inactivos++
+    }
+    return { ytd, ytdPy, activos, inactivos }
+  }, [data])
+
+  const columns = useMemo((): Column<Row>[] => {
+    const comunes: Column<Row>[] = [
+      { key: 'rank', header: 'Ranking', width: 76, align: 'right', sort: (r) => r.rankingYtd, render: (r) => fmtInt(r.rankingYtd) },
+      { key: 'abc', header: 'ABC', width: 52, align: 'center', sort: (r) => r.abc, render: (r) => <span className={`abc abc-${r.abc}`}>{r.abc}</span> },
+      { key: 'ytd', header: `${anio}`, width: 104, align: 'right', sort: (r) => r.ytd, title: `Enero a ${fmtPeriod(data.end)}`, render: (r) => fmtEur0(r.ytd) },
+      { key: 'ytdpy', header: `${anio - 1}`, width: 104, align: 'right', sort: (r) => r.ytdPy, title: 'Mismo periodo del año anterior', render: (r) => fmtEur0(r.ytdPy) },
+      { key: 'var', header: 'Var.', width: 76, align: 'right', sort: (r) => r.varYtdPct ?? Infinity, render: (r) => <span className={pctCls(r.varYtdPct)}>{pct(r.varYtdPct)}</span> },
+      { key: 'l3m', header: 'Últ. 3 meses', width: 104, align: 'right', sort: (r) => r.l3m, render: (r) => fmtEur0(r.l3m) },
+      { key: 'varl3m', header: 'Var. 3m', width: 76, align: 'right', sort: (r) => r.varL3mPct ?? Infinity, title: 'Últimos 3 meses frente a los mismos del año anterior', render: (r) => <span className={pctCls(r.varL3mPct)}>{pct(r.varL3mPct)}</span> },
+      { key: 'tend', header: 'Tendencia', width: 130, sort: (r) => r.tendencia, render: (r) => r.tendencia },
+      { key: 'cambio', header: 'Cambio rank.', width: 96, align: 'right', sort: (r) => r.cambioRanking, title: 'Puestos ganados (+) o perdidos (−) respecto al año anterior', render: (r) => <span className={r.cambioRanking > 0 ? 'pos' : r.cambioRanking < 0 ? 'neg' : ''}>{r.cambioRanking > 0 ? '+' : ''}{fmtInt(r.cambioRanking)}</span> },
+      { key: 'ticket', header: 'Ticket medio', width: 100, align: 'right', sort: (r) => r.ticketMedio, render: (r) => fmtEur0(r.ticketMedio) },
+      { key: 'rec', header: 'Recurrencia', width: 92, align: 'right', sort: (r) => r.recurrenciaPct, title: 'Meses con compra sobre los meses del periodo', render: (r) => `${fmtDec(r.recurrenciaPct)} %` },
+      { key: 'cuota', header: 'Cuota', width: 72, align: 'right', sort: (r) => r.cuotaPct, render: (r) => `${fmtDec(r.cuotaPct)} %` },
+      { key: 'sin', header: 'Meses sin compra', width: 116, align: 'right', sort: (r) => r.mesesSinCompra, render: (r) => fmtInt(r.mesesSinCompra) },
+    ]
+    if (kind === 'clientes') {
+      return [
+        { key: 'cliente', header: 'Cliente', width: 260, sort: (r) => (r as ClienteRow).cliente ?? '', render: (r) => <span className="ellipsis" title={(r as ClienteRow).cliente ?? ''}>{(r as ClienteRow).cliente ?? '—'}</span> },
+        { key: 'cod', header: 'Código', width: 80, sort: (r) => (r as ClienteRow).cod, render: (r) => <span className="mono">{(r as ClienteRow).cod}</span> },
+        { key: 'zona', header: 'Zona', width: 150, sort: (r) => (r as ClienteRow).zona, render: (r) => <span className="ellipsis">{(r as ClienteRow).zona}</span> },
+        ...comunes,
+      ]
+    }
+    return [
+      { key: 'zona', header: 'Zona', width: 200, sort: (r) => (r as ZonaRow).zona, render: (r) => (r as ZonaRow).zona },
+      { key: 'clientes', header: 'Clientes', width: 80, align: 'right', sort: (r) => (r as ZonaRow).clientesTotales, render: (r) => fmtInt((r as ZonaRow).clientesTotales) },
+      { key: 'activos', header: 'Activos', width: 76, align: 'right', sort: (r) => (r as ZonaRow).clientesActivos, title: 'Clientes con compra en los últimos 3 meses', render: (r) => fmtInt((r as ZonaRow).clientesActivos) },
+      ...comunes,
+      { key: 'media', header: 'Venta media cliente', width: 140, align: 'right', sort: (r) => (r as ZonaRow).ventaMediaCliente, render: (r) => fmtEur0((r as ZonaRow).ventaMediaCliente) },
+    ]
+  }, [kind, anio, data.end])
+
+  const selected = sel ? data.rows.find((r) => idOf(kind, r) === sel) ?? null : null
+  const varTotal = k.ytdPy > 0 ? ((k.ytd - k.ytdPy) / k.ytdPy) * 100 : null
+
+  return (
+    <section className="seguimiento">
+      <div className="kpis compact">
+        <Kpi label={kind === 'clientes' ? 'Clientes activos' : 'Zonas activas'} value={fmtInt(k.activos)} sub="con compra en los últimos 3 meses" />
+        <Kpi label={kind === 'clientes' ? 'Sin compra reciente o inactivos' : 'Sin compra reciente o inactivas'} value={fmtInt(k.inactivos)} />
+        <Kpi label={`Ventas ${anio} (ene–${fmtPeriod(data.end).slice(0, 3)})`} value={fmtEur0(k.ytd)}>
+          <div className="delta"><span className={pctCls(varTotal)}>{pct(varTotal)}</span> <span className="muted">vs mismo periodo de {anio - 1}</span></div>
+        </Kpi>
+      </div>
+      <div className="toolbar">
+        <input className="search" type="search" placeholder={kind === 'clientes' ? 'Buscar cliente, código o zona' : 'Buscar zona'}
+          value={q} onChange={(e) => setQ(e.target.value)} aria-label="Buscar" />
+        {kind === 'clientes' && (
+          <select value={zona} onChange={(e) => setZona(e.target.value)} aria-label="Zona">
+            <option value="">Todas las zonas</option>
+            {zonas.map((z) => <option key={z} value={z}>{z}</option>)}
+          </select>
+        )}
+        <select value={tendencia} onChange={(e) => setTendencia(e.target.value)} aria-label="Tendencia">
+          <option value="">Todas las tendencias</option>
+          {tendencias.map((t) => <option key={t} value={t}>{t}</option>)}
+        </select>
+        <div className="seg" role="group" aria-label="Clase ABC">
+          {(['', 'A', 'B', 'C'] as const).map((a) => (
+            <button key={a || 'todas'} type="button" className={abc === a ? 'on' : ''} onClick={() => setAbc(a)}
+              title={a === 'A' ? 'El 80 % de las ventas' : a === 'B' ? 'El siguiente 15 %' : a === 'C' ? 'El 5 % restante' : undefined}>
+              {a || 'Todas'}
+            </button>
+          ))}
+        </div>
+        <span className="muted small">{fmtInt(rows.length)} de {fmtInt(data.rows.length)}</span>
+      </div>
+      <div className="pedidos-body">
+        <div className="table-wrap">
+          <VirtualTable rows={rows} columns={columns} rowKey={(r) => idOf(kind, r)} selectedKey={sel}
+            onRowClick={(r) => setSel(idOf(kind, r) === sel ? null : idOf(kind, r))}
+            initialSort={{ key: 'ytd', desc: true }} empty="Nada cumple los filtros" />
+        </div>
+        {selected && <SeguimientoDetail kind={kind} r={selected} end={data.end} anios={data.anios} client={client} onClose={() => setSel(null)} />}
+      </div>
+    </section>
+  )
+}
+
+function SeguimientoDetail({ kind, r, end, anios, client, onClose }: {
+  kind: Kind; r: Row; end: number; anios: [number, number]; client: EngineClient; onClose: () => void
+}) {
+  const [drivers, setDrivers] = useState<Drivers | null>(null)
+  const id = idOf(kind, r)
+  useEffect(() => {
+    let vivo = true
+    setDrivers(null)
+    client.drivers({ tipo: kind === 'clientes' ? 'cliente' : 'zona', ids: [id] }).then((d) => vivo && setDrivers(d)).catch(() => undefined)
+    return () => { vivo = false }
+  }, [client, kind, id])
+  const meses = Object.entries(r.meses).map(([label, value]) => ({ label, value }))
+  const s: SeguimientoRow = r
+  return (
+    <aside className="detail" aria-label={`Detalle de ${nameOf(kind, r)}`}>
+      <header>
+        <div>
+          {kind === 'clientes' && <div className="mono">{(r as ClienteRow).cod}</div>}
+          <h3>{nameOf(kind, r)}</h3>
+          <div className="muted small">
+            {kind === 'clientes' ? (r as ClienteRow).zona : `${fmtInt((r as ZonaRow).clientesTotales)} clientes, ${fmtInt((r as ZonaRow).clientesActivos)} activos`}
+            {' · '}Clase {s.abc} · puesto {fmtInt(s.rankingYtd)}
+          </div>
+        </div>
+        <button type="button" className="icon" onClick={onClose} aria-label="Cerrar detalle">✕</button>
+      </header>
+      <dl className="kv">
+        <dt>Ventas {Math.floor(end / 12)} (ene–{fmtPeriod(end).slice(0, 3)})</dt><dd><b>{fmtEur0(s.ytd)}</b></dd>
+        <dt>Mismo periodo {Math.floor(end / 12) - 1}</dt><dd>{fmtEur0(s.ytdPy)} <span className={pctCls(s.varYtdPct)}>({pct(s.varYtdPct)})</span></dd>
+        <dt>Últimos 3 meses</dt><dd>{fmtEur0(s.l3m)} <span className={pctCls(s.varL3mPct)}>({pct(s.varL3mPct)})</span></dd>
+        <dt>Mes en curso (parcial)</dt><dd>{fmtEur0(s.mesEnCurso)}</dd>
+        <dt>Tendencia</dt><dd>{s.tendencia}</dd>
+        <dt>Ticket medio</dt><dd>{fmtEur0(s.ticketMedio)}</dd>
+        <dt>Recurrencia</dt><dd>{fmtDec(s.recurrenciaPct)} %</dd>
+        <dt>Meses sin compra</dt><dd>{fmtInt(s.mesesSinCompra)}</dd>
+        <dt>Año {anios[0]} · {anios[1]}</dt><dd>{fmtEur0(s.anios[0])} · {fmtEur0(s.anios[1])}</dd>
+      </dl>
+      <h4>Ventas por mes de {Math.floor(end / 12)}</h4>
+      {meses.length ? <RankBars data={meses} fmt={fmtEur0} /> : <p className="muted">Sin meses cerrados este año.</p>}
+      <h4>Artículos que más suben</h4>
+      <DriverList list={drivers?.up} />
+      <h4>Artículos que más bajan</h4>
+      <DriverList list={drivers?.down} />
+    </aside>
+  )
+}
+
+function DriverList({ list }: { list: Drivers['up'] | undefined }) {
+  if (!list) return <p className="muted small">Calculando…</p>
+  const shown = list.filter((d) => d.deltaImporte !== 0)
+  if (!shown.length) return <p className="muted small">Ninguno.</p>
+  return (
+    <table className="simple">
+      <tbody>
+        {shown.map((d) => (
+          <tr key={d.articulo}>
+            <td className="mono">{d.articulo}</td>
+            <td className="ellipsis" title={d.descripcion ?? ''}>{d.descripcion ?? '—'}</td>
+            <td className={`right ${d.deltaImporte > 0 ? 'pos' : 'neg'}`}>{d.deltaImporte > 0 ? '+' : ''}{fmtEur0(d.deltaImporte)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}

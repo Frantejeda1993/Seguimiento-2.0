@@ -67,6 +67,9 @@ const compraPairs = (r: CompraRow, g: Record<string, unknown>, year: number): [s
   ['Demanda 12M', r.demanda12M, g['Demanda 12M']],
   ['Demanda prevista', r.demandaPrevista, g['Demanda prevista meses de compra']],
   ['Demanda mensual', r.demandaMensual, g['Demanda mensual prevista']],
+  ['Estacionalidad', r.factorEstacional, g['Estacionalidad']],
+  ['Perfil estacional', r.fuenteEstacional, g['Perfil estacional']],
+  ['Referencia', r.referencia, g['Referencia']],
   ['Tendencia %/mes', r.tendenciaPct, g['Tendencia %/mes']],
   ['Tendencia', r.tendencia, g['Tendencia']],
   ['Patrón', r.patron, g['Patrón demanda']],
@@ -87,9 +90,12 @@ if (!HAS_FIXTURES) {
     it('genera los datos con tools/make_fixtures.py y tools/export_golden.py', () => {})
   })
 } else {
-describe.each([['compras_H2_0.json'], ['compras_H3_5.json']])('compras %s', (file) => {
+describe.each([['compras_H2_0.json'], ['compras_H3_5.json'], ['compras_H2_0_sin_estacionalidad.json'], ['compras_H2_0_ajustes.json']])('compras %s', (file) => {
   const g = golden(file)
-  const res = calculateCompras(ds!, { horizonMonths: g.horizon_months, today: TODAY })
+  const res = calculateCompras(ds!, {
+    horizonMonths: g.horizon_months, today: TODAY, seasonal: g.seasonal,
+    modosTemporada: g.modos_temporada ?? {}, referencias: g.referencias ?? {},
+  })
 
   it('mismos SKUs en el mismo orden', () => {
     expect(res.rows.map((r) => r.sku)).toEqual(g.compras.map((r: { SKU: string }) => r.SKU))
@@ -108,8 +114,8 @@ describe.each([['compras_H2_0.json'], ['compras_H3_5.json']])('compras %s', (fil
       compare(r.sku, pairs, diffs)
     })
     expect(diffs.slice(0, 15)).toEqual([])
-    // 31 columnas × 415 SKUs: el test compara de verdad, no contra `undefined`.
-    expect(compared).toBe(31 * g.compras.length)
+    // 34 columnas × 415 SKUs: el test compara de verdad, no contra `undefined`.
+    expect(compared).toBe(34 * g.compras.length)
   })
 
   it('totales del pedido', () => {

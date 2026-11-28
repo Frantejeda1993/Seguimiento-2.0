@@ -2,9 +2,14 @@
  * Motor de la app: guarda los ficheros leídos y calcula los resultados.
  * Sin DOM: se ejecuta dentro del Web Worker (`engine.worker.ts`) y en tests.
  */
-import { buildClientesTable, buildZonasTable, type ClienteRow, type SeguimientoResult, type ZonaRow } from '../core/clientes'
+import {
+  buildClientesTable, buildZonasTable, cleanZona, MESES, skuDrivers, type ClienteRow, type SeguimientoResult, type SeguimientoRow,
+  type SkuDriver, type ZonaRow,
+} from '../core/clientes'
+import { buildDashboard, type Dashboard } from '../core/dashboard'
 import { buildDatasets, ColumnMappingError, type ColumnIssue, type ColumnOverrides, type Datasets, type RawRow } from '../core/columns'
-import { calculateCompras, type ComprasResult } from '../core/compras'
+import { calculateCompras, type ComprasResult, type Referencia } from '../core/compras'
+import type { SeasonalMode } from '../core/forecast'
 import { parseCsv } from '../core/csv'
 import { detectKind, type FileKind } from '../core/detect'
 import { canonicalizeVentas, decodeMonth, encodeMonth, mergeVentas, splitByMonth, summarize, type EncodedMonth } from '../core/historico'
@@ -26,6 +31,10 @@ export interface ComputeRequest {
   assignment: Partial<Record<FileKind, string>>
   horizonMonths: number
   horizonByMarca: Record<string, number>
+  /** Ajustar la previsión por temporada (por defecto, sí). */
+  seasonal?: boolean
+  modosTemporada?: Record<string, SeasonalMode>
+  referencias?: Record<string, Referencia>
   /** Fecha de cálculo (ISO aaaa-mm-dd). */
   today: string
   overrides: ColumnOverrides
@@ -37,6 +46,8 @@ export interface ComputeResult {
   compras: ComprasResult
   clientes: SeguimientoResult<ClienteRow> | null
   zonas: SeguimientoResult<ZonaRow> | null
+  /** Dashboard sin filtro de marca (con filtro: `Engine.dashboard`). */
+  dashboard: Dashboard
   marcas: string[]
   ms: number
   /** De dónde salen las ventas: meses del histórico y meses del fichero subido. */
@@ -55,6 +66,18 @@ export interface ExportRequest {
   pedidoFinal: Record<string, number>
   notas: Record<string, string>
   soloConPedido: boolean
+  /** Añade las hojas de Clientes y Zonas. */
+  completo?: boolean
+}
+
+export interface DriversRequest {
+  tipo: 'cliente' | 'zona'
+  ids: string[]
+}
+
+export interface Drivers {
+  up: (SkuDriver & { descripcion: string | null })[]
+  down: (SkuDriver & { descripcion: string | null })[]
 }
 
 const ID_COLS = ['Artículo', 'Código Artículo', 'Cliente', 'Codigo Articulo', 'Articulo']
@@ -64,6 +87,7 @@ export class Engine {
   private datasetsKey = ''
   private datasets: Datasets | null = null
   private last: ComputeResult | null = null
+  private lastToday = new Date()
   /** Histórico de la nube ya decodificado: mes → filas con cabeceras estándar. */
   private history = new Map<string, RawRow[]>()
   private historyVersion = 0
@@ -179,10 +203,15 @@ export class Engine {
     }
     const ds = this.datasets
     const today = new Date(`${req.today}T00:00:00`)
-    const compras = calculateCompras(ds, { horizonMonths: req.horizonMonths, today, horizonByMarca: req.horizonByMarca })
+    const compras = calculateCompras(ds, {
+      horizonMonths: req.horizonMonths, today, horizonByMarca: req.horizonByMarca, seasonal: req.seasonal ?? true,
+      modosTemporada: req.modosTemporada, referencias: req.referencias,
+    })
     const marcas = [...new Set(compras.rows.map((r) => r.marca).filter((m): m is string => m !== null))].sort()
+    this.lastToday = today
     this.last = {
       ok: true, compras,
+      dashboard: buildDashboard(ds.ventas, compras.rows, compras.cutoff),
       clientes: buildClientesTable(ds.ventas, today),
       zonas: buildZonasTable(ds.ventas, today),
       marcas,
@@ -190,6 +219,23 @@ export class Engine {
       fuente: this.fuente,
     }
     return this.last
+  }
+
+  /** Dashboard filtrado por marcas (vacío = todas). */
+  dashboard(marcas: string[]): Dashboard {
+    if (!this.last || !this.datasets) throw new Error('Primero hay que calcular')
+    return buildDashboard(this.datasets.ventas, this.last.compras.rows, this.last.compras.cutoff, marcas)
+  }
+
+  /** Artículos que más suben y bajan en el año de los clientes o zonas elegidos. */
+  drivers(req: DriversRequest): Drivers {
+    if (!this.last || !this.datasets) throw new Error('Primero hay que calcular')
+    const ids = new Set(req.ids)
+    const ventas = this.datasets.ventas.filter((v) => ids.has(req.tipo === 'cliente' ? v.cliente : cleanZona(v.zona)))
+    const desc = new Map(this.last.compras.rows.map((r) => [r.sku, r.descripcion]))
+    const { up, down } = skuDrivers(ventas, this.lastToday, 10)
+    const conDesc = (d: SkuDriver) => ({ ...d, descripcion: desc.get(d.articulo) ?? null })
+    return { up: up.map(conDesc), down: down.map(conDesc) }
   }
 
   exportPedido(req: ExportRequest): Uint8Array {
@@ -203,7 +249,8 @@ export class Engine {
       { header: 'Precio compra', format: 'eur' }, { header: 'Valor pedido final', format: 'eur' },
       { header: 'Margen pedido final', format: 'eur' },
       { header: 'Meses de compra', format: 'dec' }, { header: 'Demanda prevista', format: 'dec' },
-      { header: 'Demanda mensual', format: 'dec' }, { header: 'Tendencia', width: 12 }, { header: 'Patrón demanda', width: 24 },
+      { header: 'Demanda mensual', format: 'dec' }, { header: 'Temporada', format: 'dec' },
+      { header: 'Perfil temporada', width: 14 }, { header: 'Tendencia', width: 12 }, { header: 'Patrón demanda', width: 24 },
       { header: 'Stock', format: 'int' }, { header: 'Pendiente recibir', format: 'int' },
       { header: 'Pendiente servir', format: 'int' }, { header: 'Disponible teórico', format: 'int' },
       { header: 'Meses de stock', format: 'dec' }, { header: 'Demanda 12M', format: 'int' },
@@ -220,11 +267,46 @@ export class Engine {
       data.push([
         r.sku, r.marca, r.descripcion, r.estado, r.alerta, r.pedido, final, req.notas[sku] ?? '',
         r.precioCompra, final * r.precioCompra, margenFinal,
-        r.mesesCompra, r.demandaPrevista, r.demandaMensual, r.tendencia, r.patron,
+        r.mesesCompra, r.demandaPrevista, r.demandaMensual, r.factorEstacional, r.fuenteEstacional, r.tendencia, r.patron,
         r.stock, r.pendienteRecibir, r.pendienteServir, r.disponibleTeorico, r.mesesStock, r.demanda12M,
         r.ventasAnio[0], r.ventasAnio[1], r.ventasAnio[2], r.margen, r.motivo,
       ])
     }
-    return writeXlsx([{ name: 'Pedido', columns, rows: data }])
+    const sheets = [{ name: 'Pedido', columns, rows: data }]
+    if (req.completo) {
+      const { clientes, zonas } = this.last
+      if (clientes) sheets.push(seguimientoSheet('Clientes', clientes, [
+        { header: 'Código', width: 12 }, { header: 'Cliente', width: 36 }, { header: 'Zona', width: 18 },
+      ], (r) => [r.cod, r.cliente, r.zona]))
+      if (zonas) sheets.push(seguimientoSheet('Zonas', zonas, [
+        { header: 'Zona', width: 22 }, { header: 'Clientes', format: 'int' }, { header: 'Clientes activos', format: 'int' },
+        { header: 'Venta media por cliente', format: 'eur' },
+      ], (r) => [r.zona, r.clientesTotales, r.clientesActivos, r.ventaMediaCliente]))
+    }
+    return writeXlsx(sheets)
   }
+}
+
+/** Hoja de seguimiento (clientes o zonas) con las mismas métricas que la pantalla. */
+function seguimientoSheet<T extends SeguimientoRow>(
+  name: string, res: SeguimientoResult<T>, idCols: XlsxColumn[], ids: (r: T) => unknown[],
+): { name: string; columns: XlsxColumn[]; rows: unknown[][] } {
+  const meses = MESES.slice(0, (res.end % 12) + 1)
+  const pct = (v: number | null) => (v === null ? null : v / 100)
+  const columns: XlsxColumn[] = [
+    ...idCols,
+    { header: 'Ranking', format: 'int' }, { header: 'ABC', width: 6 },
+    { header: 'YTD', format: 'eur' }, { header: 'YTD año anterior', format: 'eur' }, { header: 'Var. YTD %', format: 'pct' },
+    { header: 'Últimos 3 meses', format: 'eur' }, { header: 'Últ. 3 meses año ant.', format: 'eur' }, { header: 'Var. 3 meses %', format: 'pct' },
+    { header: 'Tendencia', width: 16 }, { header: 'Cambio ranking', format: 'int' }, { header: 'Ticket medio', format: 'eur' },
+    { header: 'Recurrencia %', format: 'pct' }, { header: 'Cuota %', format: 'pct' }, { header: 'Meses sin compra', format: 'int' },
+    ...meses.map((m): XlsxColumn => ({ header: m, format: 'eur' })),
+    { header: `Año ${res.anios[0]}`, format: 'eur' }, { header: `Año ${res.anios[1]}`, format: 'eur' },
+  ]
+  const rows = res.rows.map((r) => [
+    ...ids(r), r.rankingYtd, r.abc, r.ytd, r.ytdPy, pct(r.varYtdPct), r.l3m, r.l3mPy, pct(r.varL3mPct),
+    r.tendencia, r.cambioRanking, r.ticketMedio, r.recurrenciaPct / 100, r.cuotaPct / 100, r.mesesSinCompra,
+    ...meses.map((m) => r.meses[m] ?? 0), r.anios[0], r.anios[1],
+  ])
+  return { name, columns, rows }
 }

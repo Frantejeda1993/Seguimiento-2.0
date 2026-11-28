@@ -1,8 +1,12 @@
 /** Pantalla de pedido: revisar, ajustar y exportar las cantidades a comprar. */
 import { useCallback, useMemo, useState } from 'react'
-import type { Alerta, CompraRow, ComprasResult } from '../core/compras'
-import { fmtDec, fmtEur, fmtInt, fmtPct, fmtPeriod } from './format'
+import type { Alerta, CompraRow, ComprasResult, Referencia } from '../core/compras'
+import type { SeasonalMode } from '../core/forecast'
+import { fmtDec, fmtDec2, fmtEur, fmtInt, fmtPct, fmtPeriod } from './format'
+
+const fmtFecha = (iso: string) => iso.split('-').reverse().join('/')
 import { VirtualTable, type Column } from './VirtualTable'
+const ORIGEN = { Artículo: 'del artículo', Marca: 'de la marca', Empresa: 'de toda la empresa' } as const
 
 export interface Edits {
   pedidoFinal: Record<string, number>
@@ -19,8 +23,13 @@ interface Props {
   horizonByMarca: Record<string, number>
   horizonMonths: number
   onHorizonByMarca: (m: Record<string, number>) => void
-  onExport: (skus: string[], soloConPedido: boolean) => void
+  onExport: (skus: string[], soloConPedido: boolean, completo: boolean) => void
   exporting: boolean
+  /** Ajustes por artículo compartidos. */
+  modos: Record<string, SeasonalMode>
+  referencias: Record<string, Referencia>
+  onModo: (sku: string, modo: SeasonalMode) => void
+  onReferencia: (sku: string, ref: Referencia | null) => void
 }
 
 type AlertFilter = 'todas' | Exclude<Alerta, ''> | 'sin'
@@ -62,6 +71,12 @@ export function Pedidos(p: Props) {
   const [soloEditados, setSoloEditados] = useState(false)
   const [sel, setSel] = useState<string | null>(null)
   const [showMarcas, setShowMarcas] = useState(false)
+  const [marcaQ, setMarcaQ] = useState('')
+  const marcasVisibles = useMemo(() => {
+    const norm = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    const q = norm(marcaQ.trim())
+    return q ? p.marcas.filter((m) => norm(m).includes(q)) : p.marcas
+  }, [p.marcas, marcaQ])
   const [showHorizon, setShowHorizon] = useState(false)
   const [sorted, setSorted] = useState<CompraRow[]>([])
 
@@ -128,6 +143,13 @@ export function Pedidos(p: Props) {
     { key: 'servir', header: 'Servir', width: 70, align: 'right', sort: (r) => r.pendienteServir, title: 'Pendiente de servir (cartera + reservas)', render: (r) => fmtInt(r.pendienteServir) },
     { key: 'disp', header: 'Disponible', width: 88, align: 'right', sort: (r) => r.disponibleTeorico, title: 'Disponible teórico = stock + recibir − servir', render: (r) => <span className={r.disponibleTeorico < 0 ? 'neg' : ''}>{fmtInt(r.disponibleTeorico)}</span> },
     { key: 'dem', header: 'Demanda', width: 82, align: 'right', sort: (r) => r.demandaPrevista, title: 'Demanda prevista en los meses de compra', render: (r) => fmtDec(r.demandaPrevista) },
+    {
+      key: 'temp', header: 'Temporada', width: 90, align: 'right', sort: (r) => r.factorEstacional,
+      title: 'Ventas de los meses de compra frente a un mes medio, según el año anterior (×1 = sin ajuste)',
+      render: (r) => r.fuenteEstacional
+        ? <span className={r.factorEstacional >= 1.05 ? 'pos' : r.factorEstacional <= 0.95 ? 'neg' : ''} title={`Perfil ${ORIGEN[r.fuenteEstacional]}`}>×{fmtDec2(r.factorEstacional)}</span>
+        : <span className="muted">—</span>,
+    },
     { key: 'mstock', header: 'Meses stock', width: 92, align: 'right', sort: (r) => r.mesesStock, render: (r) => fmtDec(r.mesesStock) },
     { key: 'prop', header: 'Propuesto', width: 84, align: 'right', sort: (r) => r.pedido, render: (r) => fmtInt(r.pedido) },
     {
@@ -173,12 +195,33 @@ export function Pedidos(p: Props) {
           </button>
           {showMarcas && (
             <div className="pop-panel" role="dialog" aria-label="Filtrar por marca">
+              <input type="search" placeholder="Escribe la marca…" value={marcaQ} autoFocus
+                aria-label="Buscar marca" onChange={(e) => setMarcaQ(e.target.value)}
+                onKeyDown={(e) => {
+                  // Enter con una sola coincidencia la marca o desmarca.
+                  if (e.key === 'Enter' && marcasVisibles.length === 1) {
+                    const m = marcasVisibles[0]
+                    setMarcasSel((s) => (s.includes(m) ? s.filter((x) => x !== m) : [...s, m]))
+                    setMarcaQ('')
+                  }
+                  if (e.key === 'Escape') setShowMarcas(false)
+                }} />
               <div className="pop-actions">
                 <button type="button" className="link" onClick={() => setMarcasSel([])}>Todas</button>
+                {marcaQ && marcasVisibles.length > 0 && (
+                  <button type="button" className="link"
+                    onClick={() => setMarcasSel((s) => [...new Set([...s, ...marcasVisibles])])}>
+                    Marcar {marcasVisibles.length === 1 ? 'esta' : `estas ${marcasVisibles.length}`}
+                  </button>
+                )}
                 <button type="button" className="link" onClick={() => setShowMarcas(false)}>Cerrar</button>
               </div>
+              {marcasSel.length > 0 && (
+                <div className="muted small">Seleccionadas: {marcasSel.join(', ')}</div>
+              )}
               <div className="pop-list">
-                {p.marcas.map((m) => (
+                {marcasVisibles.length === 0 && <div className="muted small">Ninguna marca contiene «{marcaQ}».</div>}
+                {marcasVisibles.map((m) => (
                   <label key={m} className="check">
                     <input type="checkbox" checked={marcasSel.includes(m)}
                       onChange={(e) => setMarcasSel((s) => (e.target.checked ? [...s, m] : s.filter((x) => x !== m)))} />
@@ -217,7 +260,12 @@ export function Pedidos(p: Props) {
             empty="Ningún artículo cumple los filtros"
           />
         </div>
-        {selected && <Detail r={selected} final={final(selected)} nota={edits.notas[selected.sku] ?? ''} onNota={(n) => p.onNota(selected.sku, n)} onClose={() => setSel(null)} cutoff={compras.cutoff} />}
+        {selected && (
+          <Detail r={selected} final={final(selected)} nota={edits.notas[selected.sku] ?? ''} onNota={(n) => p.onNota(selected.sku, n)}
+            onClose={() => setSel(null)} cutoff={compras.cutoff} rows={compras.rows}
+            modo={p.modos[selected.sku] ?? 'Auto'} onModo={(m) => p.onModo(selected.sku, m)}
+            referencia={p.referencias[selected.sku] ?? null} onReferencia={(ref) => p.onReferencia(selected.sku, ref)} />
+        )}
       </div>
 
       <div className="totals" aria-live="polite">
@@ -225,10 +273,16 @@ export function Pedidos(p: Props) {
         <span><b>{fmtInt(totals.unidades)}</b> unidades</span>
         <span>Valor <b>{fmtEur(totals.valor)}</b></span>
         <span>Margen <b>{fmtEur(totals.margen)}</b></span>
-        <span className="muted small">Previsión con meses cerrados hasta {fmtPeriod(compras.cutoff)}</span>
+        <span className="muted small" title="Del mes en curso solo se prevé lo que queda: lo ya vendido está descontado del stock">
+          Cubre del {fmtFecha(compras.cobertura.desde)} al {fmtFecha(compras.cobertura.hasta)} · meses cerrados hasta {fmtPeriod(compras.cutoff)}
+        </span>
         <button type="button" className="primary" disabled={p.exporting || totals.lineas === 0}
-          onClick={() => p.onExport(sorted.map((r) => r.sku), true)}>
+          onClick={() => p.onExport(sorted.map((r) => r.sku), true, false)}>
           {p.exporting ? 'Generando…' : 'Exportar pedido (Excel)'}
+        </button>
+        <button type="button" disabled={p.exporting} title="Pedido, clientes y zonas en un mismo Excel"
+          onClick={() => p.onExport(sorted.map((r) => r.sku), true, true)}>
+          Exportar todo
         </button>
       </div>
     </section>
@@ -271,8 +325,10 @@ function HorizonPanel({ marcas, value, global, onChange, onClose }: {
   )
 }
 
-function Detail({ r, final, nota, onNota, onClose, cutoff }: {
+function Detail({ r, final, nota, onNota, onClose, cutoff, rows, modo, onModo, referencia, onReferencia }: {
   r: CompraRow; final: number; nota: string; onNota: (n: string) => void; onClose: () => void; cutoff: number
+  rows: CompraRow[]; modo: SeasonalMode; onModo: (m: SeasonalMode) => void
+  referencia: Referencia | null; onReferencia: (r: Referencia | null) => void
 }) {
   return (
     <aside className="detail" aria-label={`Detalle de ${r.sku}`}>
@@ -288,10 +344,13 @@ function Detail({ r, final, nota, onNota, onClose, cutoff }: {
       <p className="motivo">{r.motivo}</p>
       <h4>Unidades vendidas · 12 meses hasta {fmtPeriod(cutoff)}</h4>
       <Sparkline values={r.serie12} />
+      <TemporadaPanel r={r} cutoff={cutoff} modo={modo} onModo={onModo} />
+      <ReferenciaPanel key={r.sku} r={r} rows={rows} referencia={referencia} onSave={onReferencia} />
       <dl className="kv">
         <dt>Patrón</dt><dd>{r.patron}</dd>
         <dt>Tendencia</dt><dd>{r.tendencia} ({fmtPct(r.tendenciaPct)}/mes)</dd>
         <dt>Meses de compra</dt><dd>{fmtDec(r.mesesCompra)}</dd>
+        <dt>Temporada</dt><dd>{r.fuenteEstacional ? <>×{fmtDec2(r.factorEstacional)} (perfil {ORIGEN[r.fuenteEstacional]})</> : 'Sin ajuste'}</dd>
         <dt>Demanda prevista</dt><dd>{fmtDec(r.demandaPrevista)} uds ({fmtDec(r.demandaMensual)}/mes)</dd>
         <dt>Stock</dt><dd>{fmtInt(r.stock)}</dd>
         <dt>+ Pendiente recibir</dt><dd>{fmtInt(r.pendienteRecibir)}</dd>
@@ -309,5 +368,127 @@ function Detail({ r, final, nota, onNota, onClose, cutoff }: {
         <textarea value={nota} onChange={(e) => onNota(e.target.value)} rows={3} placeholder="Opcional: se incluye en el Excel" />
       </label>
     </aside>
+  )
+}
+
+const MODO_LABEL: Record<SeasonalMode, string> = {
+  Auto: 'Automático (recomendado)', Artículo: 'Perfil del propio artículo', Marca: 'Perfil de la marca',
+  Empresa: 'Perfil de toda la empresa', No: 'Sin temporada',
+}
+
+/** Perfil de temporada aplicado (12 barras: cada mes frente a un mes medio) y selector del modo. */
+function TemporadaPanel({ r, cutoff, modo, onModo }: { r: CompraRow; cutoff: number; modo: SeasonalMode; onModo: (m: SeasonalMode) => void }) {
+  const max = r.perfil ? Math.max(...r.perfil, 1.2) : 1
+  return (
+    <section className="panel-block">
+      <h4>Temporada</h4>
+      <select value={modo} onChange={(e) => onModo(e.target.value as SeasonalMode)} aria-label={`Temporada de ${r.sku}`}>
+        {(Object.keys(MODO_LABEL) as SeasonalMode[]).map((m) => <option key={m} value={m}>{MODO_LABEL[m]}</option>)}
+      </select>
+      {r.perfil ? (
+        <>
+          <div className="season-bars" role="img" aria-label="Ventas de cada mes frente a un mes medio">
+            {r.perfil.map((v, i) => (
+              <div key={i} title={`${fmtPeriod(cutoff - 11 + i)}: ×${fmtDec2(v)}`}>
+                <span style={{ height: `${(v / max) * 100}%` }} className={v >= 1.05 ? 'up' : v <= 0.95 ? 'down' : ''} />
+                <small>{fmtPeriod(cutoff - 11 + i).slice(0, 3)}</small>
+              </div>
+            ))}
+          </div>
+          <p className="muted small">
+            Los meses de compra venden ×{fmtDec2(r.factorEstacional)} respecto a un mes medio (perfil {r.fuenteEstacional ? ORIGEN[r.fuenteEstacional] : ''}).
+          </p>
+        </>
+      ) : (
+        <p className="muted small">
+          {modo === 'No' ? 'Desactivada para este artículo.'
+            : modo === 'Auto' ? 'Sin ajuste: no hay un patrón de temporada fiable (hacen falta unos 30 meses de historia que se repitan).'
+              : 'Ese perfil no existe o no es fiable para este artículo: se calcula sin temporada.'}
+        </p>
+      )}
+    </section>
+  )
+}
+
+const COLORES = new Set(['black', 'white', 'blue', 'red', 'green', 'grey', 'gray', 'pink', 'purple', 'yellow', 'orange', 'negro',
+  'blanco', 'azul', 'rojo', 'verde', 'gris', 'rosa', 'silver', 'gold', 'beige', 'navy', 'brown', 'marron', 'teal'])
+const tokens = (t: string | null) => new Set((t ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .split(/[^a-z0-9]+/).filter((x) => x.length > 1 && !COLORES.has(x)))
+
+/** Artículo de referencia para artículos nuevos: sugerencias de la misma marca por descripción. */
+function ReferenciaPanel({ r, rows, referencia, onSave }: {
+  r: CompraRow; rows: CompraRow[]; referencia: Referencia | null; onSave: (ref: Referencia | null) => void
+}) {
+  const [tipo, setTipo] = useState<Referencia['tipo']>('parecido')
+  const [ref, setRef] = useState('')
+  const [pct, setPct] = useState(100)
+  const [q, setQ] = useState('')
+  const bySku = useMemo(() => new Map(rows.map((x) => [x.sku, x])), [rows])
+  const sugerencias = useMemo(() => {
+    const t = tokens(r.descripcion)
+    const text = q.trim().toLowerCase()
+    const pool = rows.filter((x) => x.sku !== r.sku && x.demanda12M > 0 && (text
+      ? x.sku.toLowerCase().includes(text) || (x.descripcion ?? '').toLowerCase().includes(text)
+      : x.marca === r.marca))
+    const score = (x: CompraRow) => {
+      const u = tokens(x.descripcion)
+      let inter = 0
+      for (const k of u) if (t.has(k)) inter++
+      return inter / (t.size + u.size - inter || 1)
+    }
+    return pool.map((x) => ({ x, s: score(x) })).sort((a, b) => b.s - a.s || b.x.demanda12M - a.x.demanda12M).slice(0, 6)
+  }, [rows, r.sku, r.descripcion, r.marca, q])
+
+  if (referencia) {
+    const otro = bySku.get(referencia.ref)
+    return (
+      <section className="panel-block">
+        <h4>Artículo de referencia</h4>
+        <p>
+          {referencia.tipo === 'sustituye' ? 'Sustituye a' : 'Se comporta como'} <b className="mono">{referencia.ref}</b>
+          {referencia.tipo === 'parecido' ? ` al ${fmtInt((referencia.factor ?? 1) * 100)} %` : ''}
+          {otro?.descripcion ? <span className="muted"> · {otro.descripcion}</span> : null}
+        </p>
+        <p className="muted small">
+          {r.referencia ? `Aplicada: ${r.referencia}.`
+            : referencia.tipo === 'parecido' ? 'Ya no se aplica: el artículo tiene 6 meses de ventas propias.'
+              : 'No se aplica: el artículo de referencia no tiene ventas en el periodo.'}
+        </p>
+        <button type="button" className="link" onClick={() => onSave(null)}>Quitar referencia</button>
+      </section>
+    )
+  }
+  const valid = bySku.has(ref) && ref !== r.sku
+  return (
+    <section className="panel-block">
+      <h4>Artículo de referencia</h4>
+      <p className="muted small">Para artículos nuevos: usa la venta de otro artículo mientras este no tenga historia propia.</p>
+      <div className="ref-form">
+        <select value={tipo} onChange={(e) => setTipo(e.target.value as Referencia['tipo'])} aria-label="Tipo de referencia">
+          <option value="parecido">Se comporta como…</option>
+          <option value="sustituye">Sustituye a… (hereda su historial)</option>
+        </select>
+        <input type="search" placeholder="Buscar SKU o descripción" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Buscar artículo de referencia" />
+        <ul className="ref-list">
+          {sugerencias.map(({ x }) => (
+            <li key={x.sku}>
+              <button type="button" className={`link ${ref === x.sku ? 'on' : ''}`} onClick={() => setRef(x.sku)}>
+                <span className="mono">{x.sku}</span> {x.descripcion ?? ''} <span className="muted">· {fmtInt(x.demanda12M)} uds/12m</span>
+              </button>
+            </li>
+          ))}
+          {!sugerencias.length && <li className="muted small">Sin sugerencias: busca por SKU o descripción.</li>}
+        </ul>
+        {tipo === 'parecido' && (
+          <label className="small">
+            Al <input type="number" min={10} max={300} step={10} value={pct} onChange={(e) => setPct(Number(e.target.value))} aria-label="Porcentaje de la venta del artículo de referencia" /> % de su venta
+          </label>
+        )}
+        <button type="button" className="primary" disabled={!valid}
+          onClick={() => onSave(tipo === 'parecido' ? { tipo, ref, factor: Math.max(0.1, pct / 100) } : { tipo, ref })}>
+          {valid ? `Usar ${ref}` : 'Elige un artículo'}
+        </button>
+      </div>
+    </section>
   )
 }
