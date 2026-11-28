@@ -1,0 +1,18 @@
+{
+  "0": "InventoryManager",
+  "1": "inventory_manager.py",
+  "2": "2. Hallazgos de lógica (corregir antes de portar)",
+  "3": "pandas",
+  "4": "build_clientes_table",
+  "5": "save_upload_snapshot",
+  "6": "dashboard_streamlit_original.py",
+  "7": "main",
+  "8": "DataFrame",
+  "9": "json",
+  "10": "Seguimiento 2.0",
+  "11": "_calculate_total_stock_value",
+  "12": "_load_local_history",
+  "13": "2. Hallazgos de lógica (corregir antes de portar)",
+  "14": "load_sample_data",
+  "15": "CLAUDE.md"
+}

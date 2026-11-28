@@ -1,0 +1,29 @@
+# Datos reales de la empresa: nunca al repo (es público)
+data/
+*.xlsx
+*.csv
+!fixtures/**
+
+# Secretos
+.env*
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+secrets.toml
+
+# Python
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Node / build
+node_modules/
+dist/
+
+# graphify
+graphify-out/cache/
+graphify-out/20*/
+
+# Config local de Claude Code (rutas de esta máquina)
+.claude/

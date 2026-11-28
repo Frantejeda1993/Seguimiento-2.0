@@ -1,0 +1,80 @@
+{
+  "reference/backtest.py": {
+    "mtime": 1795875186.5701487,
+    "seen": 1795875315.4876814,
+    "ast_hash": "1a16ac1bbdeb16ef7e83d9cbff522830",
+    "semantic_hash": ""
+  },
+  "reference/clientes.py": {
+    "mtime": 1795875186.54712,
+    "seen": 1795875315.4876878,
+    "ast_hash": "c9696f1727d00dba1ba6fcb42372c822",
+    "semantic_hash": ""
+  },
+  "reference/dashboard_streamlit_original.py": {
+    "mtime": 1795875186.7069004,
+    "seen": 1795875315.4876912,
+    "ast_hash": "55a3e0b97dd45d767614fa474896b61d",
+    "semantic_hash": ""
+  },
+  "reference/forecasting.py": {
+    "mtime": 1795875204.0550134,
+    "seen": 1795875315.4876933,
+    "ast_hash": "e87dfee7d75078de7202785021616335",
+    "semantic_hash": ""
+  },
+  "reference/inventory_manager.py": {
+    "mtime": 1795875204.0560136,
+    "seen": 1795875315.4876957,
+    "ast_hash": "cf003c174bcae69f8a8ba59b7b1c9a2c",
+    "semantic_hash": ""
+  },
+  "reference/run_analysis.py": {
+    "mtime": 1795875186.592648,
+    "seen": 1795875315.4876974,
+    "ast_hash": "d6426a430d7f905262b1acd8feb0fd70",
+    "semantic_hash": ""
+  },
+  "reference/tests/test_calculate_compras.py": {
+    "mtime": 1795875244.3004751,
+    "seen": 1795875315.4876995,
+    "ast_hash": "5a2a3d5d7575ae25ea5497f7f3e69a55",
+    "semantic_hash": ""
+  },
+  "reference/tests/test_forecasting.py": {
+    "mtime": 1795875259.6846113,
+    "seen": 1795875315.4877012,
+    "ast_hash": "25ddb903dfb2334eac51310fe1ff6d88",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1795875276.2978048,
+    "seen": 1795875315.487703,
+    "ast_hash": "dd3b43d0592227a7c573be143f786c95",
+    "semantic_hash": ""
+  },
+  "docs/ANALISIS_Y_PLAN_MIGRACION.md": {
+    "mtime": 1795875303.146449,
+    "seen": 1795875315.4877045,
+    "ast_hash": "e6c5a78f49c50e5ad4aed94c3d19583b",
+    "semantic_hash": ""
+  },
+  "reference/requirements-dev.txt": {
+    "mtime": 1795875186.6611333,
+    "seen": 1795875315.4877067,
+    "ast_hash": "bac048f67be2a636b3b6e2cb05ff1248",
+    "semantic_hash": ""
+  },
+  "reference/requirements.txt": {
+    "mtime": 1795875186.6380954,
+    "seen": 1795875315.4877086,
+    "ast_hash": "f47140d6811231d694896d7892646a82",
+    "semantic_hash": ""
+  },
+  "CLAUDE.md": {
+    "mtime": 1795875320.1754637,
+    "seen": 1795875443.0293622,
+    "ast_hash": "4453b207a8138edcb5883fbc56073666",
+    "semantic_hash": ""
+  }
+}
