@@ -317,3 +317,17 @@ La misma idea puede aplicarse más adelante a Recepciones. Stock e Inventario so
   4. el fichero exportado desde el 15 de octubre se marcó como incompleto.
 
 **Pendiente (lo hace el administrador en la consola, ver `docs/FIREBASE_SETUP.md`):** activar el login con email y contraseña, cerrar el registro libre, autorizar el dominio `frantejeda1993.github.io`, crear los usuarios y la colección `usuarios_autorizados`, y publicar las reglas.
+
+---
+
+## 11. Previsión mejorada e interfaz completa, 2026-11-29
+
+**Temporada.** Cada mes se compara con su media móvil centrada de 12 meses (así el crecimiento o un lanzamiento no se confunden con temporada). El índice de cada mes es la mediana de sus ratios y se encoge hacia 1 según lo que se repite de un año a otro. Hacen falta unos 30 meses de historia. Perfil del artículo si vende al menos 3 uds/mes; si no, el de su marca; si no, el de la empresa. En la simulación 2025–2026 (a 2 meses) la falta de previsión total pasa de −14,6 % a −12,5 %; la primera versión (sin quitar la tendencia) la empeoraba a −28 % y se descartó.
+
+**Ajustes por artículo** (compartidos en Firestore, `ajustes/articulos`): modo de temporada (Auto, Artículo, Marca, Empresa, No) y artículo de referencia para nuevos: *sustituye a* (hereda su historial) o *se comporta como* (su previsión × porcentaje, con un peso que baja a 0 a los 6 meses propios). Buscar el parecido solo por descripción se probó y se descartó (error > 100 %); la app sugiere candidatos y decide el comprador.
+
+**Mes en curso.** Los meses de compra se cuentan desde hoy: del mes en curso solo los días que quedan, y los meses ya pasados sin cerrar no cuentan.
+
+**Última subida.** Los ficheros usados en el último cálculo se guardan en Firestore (`ultima_subida/actual` + `ficheros_partes/{hash}_{n}`) y se recuperan al entrar.
+
+**Interfaz.** Dashboard con fecha de corte única (último mes cerrado) y comparaciones entre periodos iguales (corrige 2.6) y precios unificados con el pedido (corrige 2.8); Clientes y Zonas con detalle y artículos que más suben o bajan; exportación completa (Pedido, Clientes, Zonas). Pendiente respecto a Streamlit: comparativa entre varios clientes o zonas y descarga del top 20.

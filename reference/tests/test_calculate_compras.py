@@ -89,3 +89,28 @@ def test_no_safety_stock_column_anywhere():
     assert 'Stock Seguridad' not in c.columns
     assert 'Stock Seguridad' not in get_export_compras_columns(2026)
     assert 'seguridad' not in c.loc['A', 'Motivo'].lower()
+
+
+def test_referencias_sustituye_y_parecido():
+    # VIEJO vende 10/mes; NUEVO1 lo sustituye (sin ventas propias); NUEVO2 se parece al 50 %.
+    v = _ventas({'VIEJO': [0.3] * 10})
+    stock = _stock([{'Artículo': k} for k in ('VIEJO', 'NUEVO1', 'NUEVO2')])
+    im = InventoryManager(2, today=TODAY)
+    im.ventas_df, im.stock_df = v, stock
+    im.referencias = {'NUEVO1': {'tipo': 'sustituye', 'ref': 'VIEJO'},
+                      'NUEVO2': {'tipo': 'parecido', 'ref': 'VIEJO', 'factor': 0.5},
+                      'VIEJO': {'tipo': 'parecido', 'ref': 'VIEJO'}}          # a sí mismo: se ignora
+    c = im.calculate_compras().set_index('SKU')
+    assert c.loc['NUEVO1', 'PEDIDO'] == 20 and 'sustituye a VIEJO' in c.loc['NUEVO1', 'Referencia']
+    assert c.loc['NUEVO2', 'PEDIDO'] == 10 and c.loc['NUEVO2', 'Alerta'] == 'REVISAR'
+    assert c.loc['NUEVO2', 'Patrón demanda'] == 'Nuevo con referencia'
+    assert c.loc['VIEJO', 'Referencia'] == '' and c.loc['VIEJO', 'PEDIDO'] == 20
+
+
+def test_cobertura_desde_hoy():
+    im = InventoryManager(2, today=date(2026, 11, 29))
+    assert im._cobertura(pd.Period('2026-10', 'M')) == {'horizon_offset': 0, 'first_fraction': pytest.approx(2 / 30)}
+    # Ventas solo hasta septiembre: octubre ya pasó y no cuenta.
+    assert im._cobertura(pd.Period('2026-09', 'M'))['horizon_offset'] == 1
+    im.prorratear_mes_en_curso = False
+    assert im._cobertura(pd.Period('2026-10', 'M')) == {}

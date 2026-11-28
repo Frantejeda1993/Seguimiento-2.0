@@ -2,6 +2,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import type { ColumnIssue } from '../core/columns'
 import { FILE_LABELS, REQUIRED_KINDS, type FileKind } from '../core/detect'
+import type { SavedFile } from '../firebase/service'
 import type { ParsedFile } from '../worker/engine'
 import { fmtDec, fmtInt } from './format'
 
@@ -20,9 +21,15 @@ interface Props {
   hasHistory: boolean
   /** Panel del histórico en la nube. */
   historyPanel?: ReactNode
+  /** Última subida guardada en la nube. */
+  cloud?: { status: string | null; saved: Record<string, SavedFile>; hashOf: (name: string) => string | null }
 }
 
-export function Upload({ files, assignment, busy, issues, onAdd, onRemove, onAssign, onCalcular, hasHistory, historyPanel }: Props) {
+const fmtWhen = (d: Date | undefined): string =>
+  d ? d.toLocaleString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
+const who = (email: string) => email.split('@')[0]
+
+export function Upload({ files, assignment, busy, issues, onAdd, onRemove, onAssign, onCalcular, hasHistory, historyPanel, cloud }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const [drag, setDrag] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
@@ -35,9 +42,26 @@ export function Upload({ files, assignment, busy, issues, onAdd, onRemove, onAss
   }
 
   const shown = files.find((f) => f.name === preview) ?? null
+  const savedList = Object.values(cloud?.saved ?? {})
+  const last = savedList.map((f) => f.subidoEn?.toDate()).filter((d): d is Date => !!d).sort((a, b) => +b - +a)[0]
+  const lastBy = savedList.find((f) => f.subidoEn?.toDate().getTime() === last?.getTime())?.subidoPor
+  const savedFor = (name: string): SavedFile | null => {
+    const h = cloud?.hashOf(name)
+    return h ? savedList.find((f) => f.hash === h) ?? null : null
+  }
 
   return (
     <section className="upload">
+      {(cloud?.status || last) && (
+        <div className="cloud-banner">
+          {cloud?.status ?? (
+            <>
+              <b>Usando la última subida</b>, guardada el {fmtWhen(last)}{lastBy ? ` por ${who(lastBy)}` : ''}.
+              {' '}Para actualizar, suelta aquí los ficheros nuevos: cada uno sustituye al del mismo tipo.
+            </>
+          )}
+        </div>
+      )}
       <div
         className={`dropzone ${drag ? 'drag' : ''}`}
         onDragOver={(e) => {
@@ -60,13 +84,13 @@ export function Upload({ files, assignment, busy, issues, onAdd, onRemove, onAss
         <span>o haz clic para elegirlos · {hasHistory
           ? 'stock obligatorio; ventas solo desde el día 1 del mes anterior (el resto está en el histórico)'
           : 'ventas y stock son obligatorios; recepciones e inventario, opcionales'}</span>
-        <span className="muted">Los ficheros se procesan en tu navegador: no se envían a ningún servidor.</span>
+        <span className="muted">Se procesan en tu navegador. Al calcular, se guardan en la nube de la empresa (Firebase) para que cualquier usuario autorizado pueda reutilizarlos.</span>
       </div>
 
       {files.length > 0 && (
         <table className="files">
           <thead>
-            <tr><th>Fichero</th><th>Reconocido como</th><th className="right">Filas</th><th className="right">Lectura</th><th /></tr>
+            <tr><th>Fichero</th><th>Reconocido como</th><th className="right">Filas</th><th>En la nube</th><th /></tr>
           </thead>
           <tbody>
             {files.map((f) => (
@@ -94,7 +118,14 @@ export function Upload({ files, assignment, busy, issues, onAdd, onRemove, onAss
                   {!f.error && f.kind === null && <div className="muted small">No se reconoció: elige el tipo a mano</div>}
                 </td>
                 <td className="right">{fmtInt(f.rowCount)}</td>
-                <td className="right muted">{fmtDec(f.ms / 1000)} s</td>
+                <td className="muted small">
+                  {(() => {
+                    const sv = savedFor(f.name)
+                    return sv
+                      ? <span title={`Leído en ${fmtDec(f.ms / 1000)} s`}>Guardado el {fmtWhen(sv.subidoEn?.toDate())} · {who(sv.subidoPor)}</span>
+                      : kindOf(f.name) ? 'Nuevo: se guarda al calcular' : '—'
+                  })()}
+                </td>
                 <td className="right">
                   <button type="button" className="icon" onClick={() => onRemove(f.name)} title="Quitar fichero" aria-label={`Quitar ${f.name}`}>✕</button>
                 </td>

@@ -62,7 +62,7 @@ export interface SeguimientoResult<T> {
 
 const varPct = (a: number, b: number): number | null => (b > 0 ? ((a - b) / b) * 100 : a > 0 ? null : 0)
 
-function cleanZona(v: unknown): string {
+export function cleanZona(v: unknown): string {
   if (v === null || v === undefined) return 'Sin Zona'
   const s = String(v).trim()
   return s === '' || s === 'nan' || s === 'None' ? 'Sin Zona' : s

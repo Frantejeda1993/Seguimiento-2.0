@@ -7,7 +7,7 @@
  */
 import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate'
 import {
-  ColumnMappingError, detectZonaColumn, findColumn, headerMap, MARGIN_COLUMN_ALIASES, REQUIRED_VENTAS_COLUMNS,
+  ColumnMappingError, detectZonaColumn, FECHA_ALIASES, findColumn, headerMap, MARGIN_COLUMN_ALIASES, REQUIRED_VENTAS_COLUMNS,
   resolveColumns, type RawRow,
 } from './columns'
 import { toNumber0 } from './num'
@@ -28,8 +28,6 @@ const LOGICAL_TO_CANON: Record<string, string> = {
   'Unidades Venta': CANON.unidades, 'Margen': CANON.margen,
 }
 
-const FECHA_ALIASES = ['Fecha Factura', 'Fecha_Factura', 'Fecha Facturacion', 'Fecha Facturación', 'Fecha',
-  'Date', 'Fecha Albarán', 'Fecha Albaran']
 
 /** Formato de los datos guardados. Subir la versión si cambia `CANON` o la codificación. */
 export const HISTORY_VERSION = 1

@@ -8,9 +8,12 @@ import {
   signOut as fbSignOut, type Auth, type User,
 } from 'firebase/auth'
 import {
-  connectFirestoreEmulator, deleteField, doc, getDoc, getDocFromCache, getDocFromServer, initializeFirestore,
-  persistentLocalCache, persistentMultipleTabManager, serverTimestamp, writeBatch, type Firestore,
+  Bytes, connectFirestoreEmulator, deleteDoc, deleteField, doc, getDoc, getDocFromCache, getDocFromServer,
+  initializeFirestore, onSnapshot, persistentLocalCache, persistentMultipleTabManager, serverTimestamp, setDoc, writeBatch,
+  type Firestore,
 } from 'firebase/firestore'
+import type { Referencia } from '../core/compras'
+import type { SeasonalMode } from '../core/forecast'
 import type { EncodedMonth, MonthSummary } from '../core/historico'
 import { ALLOWED_DOMAIN, firebaseConfig, USE_EMULATOR } from './config'
 
@@ -154,4 +157,147 @@ export async function deleteMonths(meses: string[]): Promise<void> {
   }
   batch.set(indexRef(), { meses: indexUpdate }, { merge: true })
   await batch.commit()
+}
+
+// ---------------------------------------------------------------------------
+// Última subida: los ficheros originales, compartidos entre usuarios.
+// `ultima_subida/actual` guarda qué fichero hay de cada tipo; el contenido va en
+// `ficheros_partes/{hash}_{i}` (trozos < 1 MB). Al ir por hash, un trozo descargado
+// una vez se lee después de la caché del navegador.
+// ---------------------------------------------------------------------------
+
+export interface SavedFile {
+  nombre: string
+  hash: string
+  bytes: number
+  partes: number
+  subidoPor: string
+  subidoEn?: { toDate(): Date } | null
+}
+
+const PART = 900_000
+const subidaRef = () => doc(init().db, 'ultima_subida', 'actual')
+const partRef = (hash: string, i: number) => doc(init().db, 'ficheros_partes', `${hash}_${i}`)
+
+export async function sha256(data: Uint8Array): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>)
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Ficheros de la última subida, por tipo (ventas, stock, recepciones, inventario). */
+export async function loadUltimaSubida(): Promise<Record<string, SavedFile>> {
+  const snap = await getDocFromServer(subidaRef())
+  return (snap.exists() ? (snap.data().ficheros as Record<string, SavedFile>) : null) ?? {}
+}
+
+/** Descarga un fichero guardado; usa la caché del navegador si ya se bajó antes. */
+export async function downloadFile(f: SavedFile, onPart?: () => void): Promise<Uint8Array> {
+  const parts = await Promise.all(Array.from({ length: f.partes }, async (_, i) => {
+    const ref = partRef(f.hash, i)
+    let data: Record<string, unknown> | undefined
+    try {
+      const c = await getDocFromCache(ref)
+      if (c.exists()) data = c.data()
+    } catch {
+      /* no está en caché */
+    }
+    if (!data) data = (await getDoc(ref)).data()
+    onPart?.()
+    if (!data || !(data.datos instanceof Bytes)) throw new Error(`Falta el trozo ${i + 1} de «${f.nombre}»`)
+    return data.datos.toUint8Array()
+  }))
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.length
+  }
+  if (out.length !== f.bytes || (await sha256(out)) !== f.hash) throw new Error(`«${f.nombre}» llegó incompleto o dañado`)
+  return out
+}
+
+/**
+ * Guarda como última subida los ficheros indicados (por tipo). Solo sube los que han
+ * cambiado; los tipos que no se pasan se conservan. Borra los trozos que dejan de usarse.
+ */
+export async function saveUltimaSubida(
+  files: { kind: string; nombre: string; data: Uint8Array; hash: string }[], email: string,
+  current: Record<string, SavedFile>, onProgress?: (done: number, total: number) => void,
+): Promise<void> {
+  const who = normalizeEmail(email)
+  const changed = files.filter((f) => current[f.kind]?.hash !== f.hash)
+  if (!changed.length) return
+  const jobs = changed.flatMap((f) =>
+    Array.from({ length: Math.max(1, Math.ceil(f.data.length / PART)) }, (_, i) => ({ f, i })))
+  let done = 0
+  // De tres en tres: cada trozo ocupa hasta ~900 KB.
+  for (let k = 0; k < jobs.length; k += 3) {
+    await Promise.all(jobs.slice(k, k + 3).map(async ({ f, i }) => {
+      await setDoc(partRef(f.hash, i), {
+        hash: f.hash, i, datos: Bytes.fromUint8Array(f.data.subarray(i * PART, (i + 1) * PART)),
+      })
+      onProgress?.(++done, jobs.length)
+    }))
+  }
+  const ficheros: Record<string, unknown> = {}
+  for (const f of changed) {
+    ficheros[f.kind] = {
+      nombre: f.nombre, hash: f.hash, bytes: f.data.length, partes: Math.max(1, Math.ceil(f.data.length / PART)),
+      subidoPor: who, subidoEn: serverTimestamp(),
+    }
+  }
+  await setDoc(subidaRef(), { ficheros }, { merge: true })
+  // Limpieza de trozos sustituidos (si otro usuario aún los usa, los volverá a subir).
+  for (const f of changed) {
+    const old = current[f.kind]
+    if (!old || old.hash === f.hash) continue
+    if (Object.entries(current).some(([k, c]) => k !== f.kind && c.hash === old.hash)) continue
+    await Promise.all(Array.from({ length: old.partes }, (_, i) => deleteDoc(partRef(old.hash, i)).catch(() => undefined)))
+  }
+}
+
+/** Quita un tipo de la última subida (p. ej. si ya no se quiere usar el inventario). */
+export async function removeFromUltimaSubida(kind: string, current: Record<string, SavedFile>): Promise<void> {
+  const old = current[kind]
+  if (!old) return
+  await setDoc(subidaRef(), { ficheros: { [kind]: deleteField() } }, { merge: true })
+  if (!Object.entries(current).some(([k, c]) => k !== kind && c.hash === old.hash)) {
+    await Promise.all(Array.from({ length: old.partes }, (_, i) => deleteDoc(partRef(old.hash, i)).catch(() => undefined)))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ajustes por artículo, compartidos: modo de temporada y artículo de referencia.
+// Un único documento `ajustes/articulos` con dos mapas indexados por SKU.
+// ---------------------------------------------------------------------------
+
+export interface Ajustes {
+  temporada: Record<string, SeasonalMode>
+  referencias: Record<string, Referencia>
+}
+
+const ajustesRef = () => doc(init().db, 'ajustes', 'articulos')
+
+/** Escucha los ajustes en tiempo real (los cambios de otro usuario llegan solos). */
+export function onAjustes(cb: (a: Ajustes) => void, onError?: (e: Error) => void): () => void {
+  return onSnapshot(ajustesRef(), (snap) => {
+    const d = snap.data() ?? {}
+    cb({ temporada: (d.temporada ?? {}) as Ajustes['temporada'], referencias: (d.referencias ?? {}) as Ajustes['referencias'] })
+  }, (e) => onError?.(e))
+}
+
+/** Fija el modo de temporada de un artículo; 'Auto' lo quita. */
+export async function setModoTemporada(sku: string, modo: SeasonalMode, email: string): Promise<void> {
+  await setDoc(ajustesRef(), {
+    temporada: { [sku]: modo === 'Auto' ? deleteField() : modo },
+    actualizadoPor: normalizeEmail(email), actualizadoEn: serverTimestamp(),
+  }, { merge: true })
+}
+
+/** Fija o quita (null) el artículo de referencia de un artículo. */
+export async function setReferencia(sku: string, ref: Referencia | null, email: string): Promise<void> {
+  await setDoc(ajustesRef(), {
+    referencias: { [sku]: ref ?? deleteField() },
+    actualizadoPor: normalizeEmail(email), actualizadoEn: serverTimestamp(),
+  }, { merge: true })
 }

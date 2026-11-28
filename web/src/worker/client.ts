@@ -1,7 +1,8 @@
 /** Cliente del Web Worker con promesas. */
 import type { ColumnOverrides } from '../core/columns'
 import type { EncodedMonth } from '../core/historico'
-import type { ComputeRequest, ComputeResult, ExportRequest, MappingProblem, ParsedFile } from './engine'
+import type { Dashboard } from '../core/dashboard'
+import type { ComputeRequest, ComputeResult, Drivers, DriversRequest, ExportRequest, MappingProblem, ParsedFile } from './engine'
 import type { Request, Response } from './protocol'
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void }
@@ -49,6 +50,14 @@ export class EngineClient {
 
   prepareHistory(ventasFile: string, overrides: ColumnOverrides, extraMarginAliases: string[]): Promise<EncodedMonth[] | MappingProblem> {
     return this.call('prepareHistory', { ventasFile, overrides, extraMarginAliases }) as Promise<EncodedMonth[] | MappingProblem>
+  }
+
+  dashboard(marcas: string[]): Promise<Dashboard> {
+    return this.call('dashboard', { marcas }) as Promise<Dashboard>
+  }
+
+  drivers(request: DriversRequest): Promise<Drivers> {
+    return this.call('drivers', { request }) as Promise<Drivers>
   }
 
   exportPedido(request: ExportRequest): Promise<Uint8Array> {

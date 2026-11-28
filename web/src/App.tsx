@@ -10,9 +10,13 @@ import type { User } from 'firebase/auth'
 import { mesesCaducados, planUpload, type EncodedMonth, type PlanItem } from './core/historico'
 import { periodOfDate } from './core/periods'
 import {
-  deleteMonths, isAuthorized, loadIndex, loadMonths, onUser, saveMonths, signOut, type AccessCheck, type IndexEntry,
+  deleteMonths, downloadFile, isAuthorized, loadIndex, loadMonths, loadUltimaSubida, onUser, removeFromUltimaSubida,
+  onAjustes, saveMonths, saveUltimaSubida, setModoTemporada, setReferencia, sha256, signOut,
+  type AccessCheck, type Ajustes, type IndexEntry, type SavedFile,
 } from './firebase/service'
+import { Dashboard } from './ui/Dashboard'
 import { Historico } from './ui/Historico'
+import { Seguimiento } from './ui/Seguimiento'
 import { Login, NotAuthorized } from './ui/Login'
 
 type Tab = 'carga' | 'pedido' | 'dashboard' | 'clientes' | 'zonas'
@@ -20,9 +24,9 @@ type Tab = 'carga' | 'pedido' | 'dashboard' | 'clientes' | 'zonas'
 const TABS: { id: Tab; label: string; ready: boolean }[] = [
   { id: 'carga', label: 'Carga de datos', ready: true },
   { id: 'pedido', label: 'Pedido', ready: true },
-  { id: 'dashboard', label: 'Dashboard', ready: false },
-  { id: 'clientes', label: 'Clientes', ready: false },
-  { id: 'zonas', label: 'Zonas', ready: false },
+  { id: 'dashboard', label: 'Dashboard', ready: true },
+  { id: 'clientes', label: 'Clientes', ready: true },
+  { id: 'zonas', label: 'Zonas', ready: true },
 ]
 
 /** Estado que se recuerda entre sesiones en este navegador. */
@@ -90,6 +94,10 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
 
   const [horizon, setHorizon] = useStored('horizonMonths', 2)
   const [horizonByMarca, setHorizonByMarca] = useStored<Record<string, number>>('horizonByMarca', {})
+  const [seasonal, setSeasonal] = useStored('ajusteTemporada', true)
+  // Ajustes por artículo compartidos (temporada y referencia), en tiempo real.
+  const [ajustes, setAjustes] = useState<Ajustes>({ temporada: {}, referencias: {} })
+  useEffect(() => onAjustes(setAjustes, (e) => setError(`No se pudieron leer los ajustes por artículo: ${e.message}`)), [])
   const [overrides, setOverrides] = useStored<ColumnOverrides>('columnOverrides', {})
   const [edits, setEdits] = useStored<Edits>('edits', { pedidoFinal: {}, notas: {} })
   const [today, setToday] = useState(todayIso())
@@ -100,6 +108,11 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
   const [plan, setPlan] = useState<PlanItem[] | null>(null)
   const [pending, setPending] = useState<EncodedMonth[]>([])
   const [saving, setSaving] = useState(false)
+
+  // Última subida guardada en la nube: los ficheros originales, por tipo.
+  const raw = useRef(new Map<string, { data: Uint8Array; hash: string }>())
+  const [saved, setSaved] = useState<Record<string, SavedFile>>({})
+  const [cloud, setCloud] = useState<string | null>(null)
 
   const refreshHistory = useCallback(async (): Promise<boolean> => {
     setHistStatus('Cargando histórico…')
@@ -120,17 +133,34 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
     void refreshHistory()
   }, [refreshHistory])
 
-  const addFiles = useCallback(async (list: File[]) => {
+  const assignmentRef = useRef(assignment)
+  assignmentRef.current = assignment
+
+  /** Añade ficheros. Un fichero nuevo de un tipo ya cargado sustituye al anterior. */
+  const addFiles = useCallback(async (list: File[], kinds: Record<string, FileKind> = {}) => {
     setError(null)
     setBusy(`Leyendo ${list.length === 1 ? list[0].name : `${list.length} ficheros`}…`)
     try {
+      for (const f of list) {
+        const data = new Uint8Array(await f.arrayBuffer())
+        raw.current.set(f.name, { data, hash: await sha256(data) })
+      }
       const parsed = await client.parse(list)
-      setFiles((prev) => [...prev.filter((f) => !parsed.some((p) => p.name === f.name)), ...parsed])
-      setAssignment((prev) => {
-        const next = { ...prev }
-        for (const p of parsed) if (p.kind && !p.error) next[p.kind] = p.name
-        return next
-      })
+      const next = { ...assignmentRef.current }
+      const replaced: string[] = []
+      for (const p of parsed) {
+        const kind = kinds[p.name] ?? p.kind
+        if (!kind || p.error) continue
+        const prev = next[kind]
+        if (prev && prev !== p.name) replaced.push(prev)
+        next[kind] = p.name
+      }
+      for (const name of replaced) {
+        void client.remove(name)
+        raw.current.delete(name)
+      }
+      setFiles((prev) => [...prev.filter((f) => !parsed.some((p) => p.name === f.name) && !replaced.includes(f.name)), ...parsed])
+      setAssignment(next)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -138,7 +168,57 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
     }
   }, [client])
 
+  // Al entrar, se recupera la última subida guardada por cualquier usuario.
+  const restored = useRef(false)
+  useEffect(() => {
+    if (restored.current) return
+    restored.current = true
+    void (async () => {
+      setCloud('Buscando la última subida…')
+      try {
+        const s = await loadUltimaSubida()
+        setSaved(s)
+        const entries = Object.entries(s)
+        if (!entries.length) {
+          setCloud(null)
+          return
+        }
+        const total = entries.reduce((n, [, f]) => n + f.partes, 0)
+        let done = 0
+        setCloud(`Descargando la última subida… 0 de ${total} partes`)
+        const got = await Promise.all(entries.map(async ([kind, f]) => {
+          const data = await downloadFile(f, () => setCloud(`Descargando la última subida… ${++done} de ${total} partes`))
+          return { kind: kind as FileKind, file: new File([data as Uint8Array<ArrayBuffer>], f.nombre) }
+        }))
+        await addFiles(got.map((g) => g.file), Object.fromEntries(got.map((g) => [g.file.name, g.kind])))
+        setCloud(null)
+      } catch (e) {
+        setCloud(`No se pudo recuperar la última subida: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    })()
+  }, [addFiles])
+
+  /** Guarda en la nube los ficheros usados en el último cálculo (solo los que cambiaron). */
+  const syncCloud = useCallback(async (used: Partial<Record<FileKind, string>>) => {
+    const files = Object.entries(used).flatMap(([kind, name]) => {
+      const r = name ? raw.current.get(name) : undefined
+      return r && name ? [{ kind, nombre: name, data: r.data, hash: r.hash }] : []
+    })
+    const removed = Object.keys(saved).filter((k) => !(k in used))
+    if (!files.some((f) => saved[f.kind]?.hash !== f.hash) && !removed.length) return
+    setCloud('Guardando la subida en la nube…')
+    try {
+      await saveUltimaSubida(files, email, saved, (d, t) => setCloud(`Guardando la subida en la nube… ${d} de ${t} partes`))
+      for (const k of removed) await removeFromUltimaSubida(k, saved)
+      setSaved(await loadUltimaSubida())
+      setCloud(null)
+    } catch (e) {
+      setCloud(`No se pudo guardar la subida en la nube: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }, [saved, email])
+
   const removeFile = useCallback((name: string) => {
+    raw.current.delete(name)
     void client.remove(name)
     setFiles((prev) => prev.filter((f) => f.name !== name))
     setAssignment((prev) => Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== name)))
@@ -153,7 +233,8 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
     setBusy('Calculando…')
     try {
       const r = await client.compute({
-        assignment, horizonMonths: horizon, horizonByMarca, today, overrides: merged, extraMarginAliases: [],
+        assignment, horizonMonths: horizon, horizonByMarca, seasonal, today, overrides: merged, extraMarginAliases: [],
+        modosTemporada: ajustes.temporada, referencias: ajustes.referencias,
       })
       if (!r.ok) {
         setIssues(r.issues)
@@ -164,12 +245,13 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
       setIssues(null)
       setResult(r)
       if (goToPedido) setTab('pedido')
+      void syncCloud(assignment)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(null)
     }
-  }, [client, assignment, horizon, horizonByMarca, today, overrides, setOverrides])
+  }, [client, assignment, horizon, horizonByMarca, seasonal, ajustes, today, overrides, setOverrides, syncCloud])
 
   // Recalcular automáticamente al cambiar parámetros, si ya hay un resultado.
   const first = useRef(true)
@@ -182,7 +264,7 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
     const t = setTimeout(() => void compute(), 350)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [horizon, horizonByMarca, today])
+  }, [horizon, horizonByMarca, seasonal, ajustes, today])
 
   const onEdit = useCallback((sku: string, v: number | null) => {
     setEdits((e) => {
@@ -197,11 +279,11 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
     setEdits((e) => ({ ...e, notas: { ...e.notas, [sku]: nota } }))
   }, [setEdits])
 
-  const onExport = useCallback(async (skus: string[], soloConPedido: boolean) => {
+  const onExport = useCallback(async (skus: string[], soloConPedido: boolean, completo: boolean) => {
     setExporting(true)
     try {
-      const bytes = await client.exportPedido({ skus, pedidoFinal: edits.pedidoFinal, notas: edits.notas, soloConPedido })
-      download(bytes, `pedido_${today.replace(/-/g, '')}.xlsx`)
+      const bytes = await client.exportPedido({ skus, pedidoFinal: edits.pedidoFinal, notas: edits.notas, soloConPedido, completo })
+      download(bytes, `${completo ? 'seguimiento' : 'pedido'}_${today.replace(/-/g, '')}.xlsx`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -283,6 +365,10 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
                 if (Number.isFinite(n) && n >= 0.5 && n <= 12) setHorizon(n)
               }} />
           </label>
+          <label className="check" title="Ajusta la demanda según cómo se vendieron esos mismos meses el año anterior (perfil del artículo, de su marca o de la empresa)">
+            <input type="checkbox" checked={seasonal} onChange={(e) => setSeasonal(e.target.checked)} />
+            Temporada
+          </label>
           <span className="user" title={email}>{email.split('@')[0]}</span>
           <button type="button" className="link" onClick={onSignOut}>Salir</button>
         </div>
@@ -316,6 +402,7 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
             })}
             onCalcular={(o) => void compute(o, true)}
             hasHistory={hasHistory}
+            cloud={{ status: cloud, saved, hashOf: (name) => raw.current.get(name)?.hash ?? null }}
             historyPanel={
               <Historico index={index} status={histStatus} canSave={!!assignment.ventas} plan={plan} saving={saving}
                 onPrepare={() => void prepareHistory()} onConfirm={(m) => void confirmHistory(m)}
@@ -329,7 +416,18 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
           <Pedidos compras={result.compras} marcas={result.marcas} edits={edits} onEdit={onEdit} onNota={onNota}
             onClearEdits={() => setEdits({ pedidoFinal: {}, notas: {} })}
             horizonByMarca={horizonByMarca} horizonMonths={horizon} onHorizonByMarca={setHorizonByMarca}
-            onExport={onExport} exporting={exporting} />
+            onExport={onExport} exporting={exporting}
+            modos={ajustes.temporada} referencias={ajustes.referencias}
+            onModo={(sku, m) => void setModoTemporada(sku, m, email).catch((e: Error) => setError(`No se pudo guardar: ${e.message}`))}
+            onReferencia={(sku, r) => void setReferencia(sku, r, email).catch((e: Error) => setError(`No se pudo guardar: ${e.message}`))} />
+        )}
+        {tab === 'dashboard' && result && (
+          <Dashboard client={client} base={result.dashboard} marcas={result.marcas} rows={result.compras.rows} edits={edits} />
+        )}
+        {(tab === 'clientes' || tab === 'zonas') && result && (
+          result[tab]
+            ? <Seguimiento key={tab} kind={tab} data={result[tab]!} client={client} />
+            : <div className="empty-state">Las ventas cargadas no traen {tab === 'clientes' ? 'clientes' : 'zonas (columna «Representante del cliente»)'}.</div>
         )}
       </main>
 

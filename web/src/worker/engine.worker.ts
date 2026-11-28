@@ -27,6 +27,12 @@ scope.onmessage = (ev: MessageEvent<Request>) => {
       case 'compute':
         reply({ id: req.id, ok: true, value: engine.compute(req.request) })
         break
+      case 'dashboard':
+        reply({ id: req.id, ok: true, value: engine.dashboard(req.marcas) })
+        break
+      case 'drivers':
+        reply({ id: req.id, ok: true, value: engine.drivers(req.request) })
+        break
       case 'setHistory':
         reply({ id: req.id, ok: true, value: engine.setHistory(req.months) })
         break
