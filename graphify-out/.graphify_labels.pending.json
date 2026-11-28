@@ -1,6 +1,8 @@
 {
   "0": "InventoryManager",
+  "1": "xlsx.ts",
   "2": "2. Hallazgos de lógica (corregir antes de portar)",
+  "3": "pandas",
   "4": "clientes.ts",
   "5": "engine.ts",
   "6": "package.json",
@@ -13,11 +15,15 @@
   "13": "tsconfig.json",
   "14": "App.tsx",
   "15": "CLAUDE.md",
+  "16": "dependencies",
   "17": "Configurar Firebase para Seguimiento 2.0",
   "18": "Pedidos.tsx",
   "19": "pages.yml",
-  "21": "historico.ts",
+  "20": "scripts",
+  "21": "columns.ts",
   "22": "test_forecasting.py",
   "23": "xlsx.ts",
+  "25": "main",
+  "26": "build_clientes_table",
   "29": "seed-emulator.mjs"
 }

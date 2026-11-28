@@ -5,6 +5,7 @@ import { FILE_LABELS, REQUIRED_KINDS, type FileKind } from '../core/detect'
 import type { SavedFile } from '../firebase/service'
 import type { ParsedFile } from '../worker/engine'
 import { fmtDec, fmtInt } from './format'
+import { Icon } from './Icon'
 
 const KINDS = Object.keys(FILE_LABELS) as FileKind[]
 
@@ -127,7 +128,7 @@ export function Upload({ files, assignment, busy, issues, onAdd, onRemove, onAss
                   })()}
                 </td>
                 <td className="right">
-                  <button type="button" className="icon" onClick={() => onRemove(f.name)} title="Quitar fichero" aria-label={`Quitar ${f.name}`}>✕</button>
+                  <button type="button" className="icon" onClick={() => onRemove(f.name)} title="Quitar fichero" aria-label={`Quitar ${f.name}`}><Icon name="x" /></button>
                 </td>
               </tr>
             ))}

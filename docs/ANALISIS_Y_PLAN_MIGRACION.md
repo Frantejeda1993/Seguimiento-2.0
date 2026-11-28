@@ -330,4 +330,4 @@ La misma idea puede aplicarse más adelante a Recepciones. Stock e Inventario so
 
 **Última subida.** Los ficheros usados en el último cálculo se guardan en Firestore (`ultima_subida/actual` + `ficheros_partes/{hash}_{n}`) y se recuperan al entrar.
 
-**Interfaz.** Dashboard con fecha de corte única (último mes cerrado) y comparaciones entre periodos iguales (corrige 2.6) y precios unificados con el pedido (corrige 2.8); Clientes y Zonas con detalle y artículos que más suben o bajan; exportación completa (Pedido, Clientes, Zonas). Pendiente respecto a Streamlit: comparativa entre varios clientes o zonas y descarga del top 20.
+**Interfaz.** Dashboard con fecha de corte única (último mes cerrado) y comparaciones entre periodos iguales (corrige 2.6) y precios unificados con el pedido (corrige 2.8); Clientes y Zonas con detalle y artículos que más suben o bajan; exportación completa (Pedido, Clientes, Zonas). También: comparativa de hasta 6 clientes o zonas (gráfico de líneas y tabla) y descarga del top 20 en Excel.

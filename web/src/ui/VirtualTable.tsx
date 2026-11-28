@@ -98,6 +98,15 @@ export function VirtualTable<T>({ rows, columns, rowKey, onRowClick, selectedKey
                 className={`vt-row ${vi.index % 2 ? 'odd' : ''} ${selectedKey === key ? 'selected' : ''} ${onRowClick ? 'clickable' : ''}`}
                 style={{ transform: `translateY(${vi.start}px)`, height: ROW_H, width: totalWidth }}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
+                tabIndex={onRowClick ? 0 : undefined}
+                aria-selected={onRowClick ? selectedKey === key : undefined}
+                onKeyDown={onRowClick ? (e) => {
+                  if (e.target !== e.currentTarget) return
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onRowClick(row)
+                  }
+                } : undefined}
               >
                 {columns.map((c) => (
                   <div key={c.key} role="cell" className={`vt-td ${c.align ?? 'left'}`} style={{ width: c.width }}>

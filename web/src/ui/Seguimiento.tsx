@@ -7,9 +7,10 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ClienteRow, SeguimientoResult, SeguimientoRow, ZonaRow } from '../core/clientes'
 import type { EngineClient } from '../worker/client'
 import type { Drivers } from '../worker/engine'
-import { Kpi, RankBars } from './charts'
+import { CATEGORICAS, Kpi, LinesChart, RankBars } from './charts'
 import { fmtDec, fmtEur0, fmtInt, fmtPeriod } from './format'
 import { VirtualTable, type Column } from './VirtualTable'
+import { Icon } from './Icon'
 
 type Kind = 'clientes' | 'zonas'
 type Row = ClienteRow | ZonaRow
@@ -25,6 +26,10 @@ export function Seguimiento({ kind, data, client }: { kind: Kind; data: Seguimie
   const [tendencia, setTendencia] = useState('')
   const [abc, setAbc] = useState<'' | 'A' | 'B' | 'C'>('')
   const [sel, setSel] = useState<string | null>(null)
+  // Comparativa: hasta 6, cada uno con su color fijo según el orden en que se eligió.
+  const [cmp, setCmp] = useState<string[]>([])
+  const [verCmp, setVerCmp] = useState(false)
+  const toggleCmp = (id: string) => setCmp((c) => (c.includes(id) ? c.filter((x) => x !== id) : c.length < CATEGORICAS.length ? [...c, id] : c))
   const anio = Math.floor(data.end / 12)
 
   const zonas = useMemo(() => (kind === 'clientes' ? [...new Set(data.rows.map((r) => (r as ClienteRow).zona))].sort() : []), [kind, data])
@@ -71,8 +76,19 @@ export function Seguimiento({ kind, data, client }: { kind: Kind; data: Seguimie
       { key: 'cuota', header: 'Cuota', width: 72, align: 'right', sort: (r) => r.cuotaPct, render: (r) => `${fmtDec(r.cuotaPct)} %` },
       { key: 'sin', header: 'Meses sin compra', width: 116, align: 'right', sort: (r) => r.mesesSinCompra, render: (r) => fmtInt(r.mesesSinCompra) },
     ]
+    const check: Column<Row> = {
+      key: 'cmp', header: '', width: 40, align: 'center', title: 'Marcar para comparar (hasta 6)',
+      render: (r) => (
+        <span className="cmp-check" onClick={(e) => e.stopPropagation()}>
+          <input type="checkbox" checked={cmp.includes(idOf(kind, r))} aria-label={`Comparar ${nameOf(kind, r)}`}
+            disabled={!cmp.includes(idOf(kind, r)) && cmp.length >= CATEGORICAS.length}
+            onChange={() => toggleCmp(idOf(kind, r))} />
+        </span>
+      ),
+    }
     if (kind === 'clientes') {
       return [
+        check,
         { key: 'cliente', header: 'Cliente', width: 260, sort: (r) => (r as ClienteRow).cliente ?? '', render: (r) => <span className="ellipsis" title={(r as ClienteRow).cliente ?? ''}>{(r as ClienteRow).cliente ?? '—'}</span> },
         { key: 'cod', header: 'Código', width: 80, sort: (r) => (r as ClienteRow).cod, render: (r) => <span className="mono">{(r as ClienteRow).cod}</span> },
         { key: 'zona', header: 'Zona', width: 150, sort: (r) => (r as ClienteRow).zona, render: (r) => <span className="ellipsis">{(r as ClienteRow).zona}</span> },
@@ -80,13 +96,15 @@ export function Seguimiento({ kind, data, client }: { kind: Kind; data: Seguimie
       ]
     }
     return [
+      check,
       { key: 'zona', header: 'Zona', width: 200, sort: (r) => (r as ZonaRow).zona, render: (r) => (r as ZonaRow).zona },
       { key: 'clientes', header: 'Clientes', width: 80, align: 'right', sort: (r) => (r as ZonaRow).clientesTotales, render: (r) => fmtInt((r as ZonaRow).clientesTotales) },
       { key: 'activos', header: 'Activos', width: 76, align: 'right', sort: (r) => (r as ZonaRow).clientesActivos, title: 'Clientes con compra en los últimos 3 meses', render: (r) => fmtInt((r as ZonaRow).clientesActivos) },
       ...comunes,
       { key: 'media', header: 'Venta media cliente', width: 140, align: 'right', sort: (r) => (r as ZonaRow).ventaMediaCliente, render: (r) => fmtEur0((r as ZonaRow).ventaMediaCliente) },
     ]
-  }, [kind, anio, data.end])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, anio, data.end, cmp])
 
   const selected = sel ? data.rows.find((r) => idOf(kind, r) === sel) ?? null : null
   const varTotal = k.ytdPy > 0 ? ((k.ytd - k.ytdPy) / k.ytdPy) * 100 : null
@@ -122,7 +140,16 @@ export function Seguimiento({ kind, data, client }: { kind: Kind; data: Seguimie
           ))}
         </div>
         <span className="muted small">{fmtInt(rows.length)} de {fmtInt(data.rows.length)}</span>
+        <button type="button" className={cmp.length >= 2 ? 'primary' : ''} disabled={cmp.length < 2}
+          title="Marca de 2 a 6 en la primera columna" onClick={() => setVerCmp((v) => !v)}>
+          {verCmp && cmp.length >= 2 ? 'Ocultar comparativa' : `Comparar (${cmp.length})`}
+        </button>
+        {cmp.length > 0 && <button type="button" className="link" onClick={() => { setCmp([]); setVerCmp(false) }}>Quitar marcas</button>}
       </div>
+      {verCmp && cmp.length >= 2 && (
+        <Comparativa kind={kind} rows={cmp.map((id) => data.rows.find((r) => idOf(kind, r) === id)).filter((r): r is Row => !!r)}
+          end={data.end} onQuitar={toggleCmp} />
+      )}
       <div className="pedidos-body">
         <div className="table-wrap">
           <VirtualTable rows={rows} columns={columns} rowKey={(r) => idOf(kind, r)} selectedKey={sel}
@@ -159,7 +186,7 @@ function SeguimientoDetail({ kind, r, end, anios, client, onClose }: {
             {' · '}Clase {s.abc} · puesto {fmtInt(s.rankingYtd)}
           </div>
         </div>
-        <button type="button" className="icon" onClick={onClose} aria-label="Cerrar detalle">✕</button>
+        <button type="button" className="icon" onClick={onClose} aria-label="Cerrar detalle"><Icon name="x" /></button>
       </header>
       <dl className="kv">
         <dt>Ventas {Math.floor(end / 12)} (ene–{fmtPeriod(end).slice(0, 3)})</dt><dd><b>{fmtEur0(s.ytd)}</b></dd>
@@ -198,5 +225,63 @@ function DriverList({ list }: { list: Drivers['up'] | undefined }) {
         ))}
       </tbody>
     </table>
+  )
+}
+
+/** Varios clientes o zonas frente a frente: ventas por mes del año y métricas clave. */
+function Comparativa({ kind, rows, end, onQuitar }: { kind: Kind; rows: Row[]; end: number; onQuitar: (id: string) => void }) {
+  const anio = Math.floor(end / 12)
+  const meses = Object.keys(rows[0]?.meses ?? {})
+  const series = rows.map((r, i) => ({ name: nameOf(kind, r), color: CATEGORICAS[i], values: meses.map((m) => r.meses[m] ?? 0) }))
+  const compacto = new Intl.NumberFormat('es-ES', { notation: 'compact', maximumFractionDigits: 1 })
+  const filas: [string, (r: Row) => React.ReactNode][] = [
+    ...(kind === 'clientes' ? [['Zona', (r: Row) => (r as ClienteRow).zona] as [string, (r: Row) => React.ReactNode]] : []),
+    ['Ranking', (r) => fmtInt(r.rankingYtd)],
+    ['Clase ABC', (r) => r.abc],
+    [`Ventas ${anio}`, (r) => fmtEur0(r.ytd)],
+    [`Mismo periodo ${anio - 1}`, (r) => fmtEur0(r.ytdPy)],
+    ['Variación', (r) => <span className={pctCls(r.varYtdPct)}>{pct(r.varYtdPct)}</span>],
+    ['Últimos 3 meses', (r) => fmtEur0(r.l3m)],
+    ['Var. 3 meses', (r) => <span className={pctCls(r.varL3mPct)}>{pct(r.varL3mPct)}</span>],
+    ['Tendencia', (r) => r.tendencia],
+    ['Ticket medio', (r) => fmtEur0(r.ticketMedio)],
+    ['Recurrencia', (r) => `${fmtDec(r.recurrenciaPct)} %`],
+    ['Meses sin compra', (r) => fmtInt(r.mesesSinCompra)],
+    ...(kind === 'zonas' ? [['Clientes (activos)', (r: Row) => `${fmtInt((r as ZonaRow).clientesTotales)} (${fmtInt((r as ZonaRow).clientesActivos)})`] as [string, (r: Row) => React.ReactNode]] : []),
+  ]
+  return (
+    <div className="card compare">
+      <h4>Comparativa · ventas por mes de {anio} (hasta {fmtPeriod(end)})</h4>
+      {meses.length ? (
+        <LinesChart labels={meses} series={series} fmt={fmtEur0} fmtAxis={(v) => compacto.format(v)} />
+      ) : <p className="muted">Aún no hay meses cerrados este año.</p>}
+      <table className="simple">
+        <thead>
+          <tr>
+            <th />
+            {rows.map((r, i) => (
+              <th key={idOf(kind, r)} className="right">
+                <i className="swatch" style={{ background: CATEGORICAS[i] }} />{nameOf(kind, r)}{' '}
+                <button type="button" className="icon" onClick={() => onQuitar(idOf(kind, r))} aria-label={`Quitar ${nameOf(kind, r)}`}><Icon name="x" /></button>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {filas.map(([label, f]) => (
+            <tr key={label}>
+              <td className="muted">{label}</td>
+              {rows.map((r) => <td key={idOf(kind, r)} className="right">{f(r)}</td>)}
+            </tr>
+          ))}
+          {meses.map((m) => (
+            <tr key={m}>
+              <td className="muted">{m}</td>
+              {rows.map((r) => <td key={idOf(kind, r)} className="right">{fmtEur0(r.meses[m] ?? 0)}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }

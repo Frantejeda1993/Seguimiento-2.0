@@ -7,6 +7,7 @@ export type Request =
   | { id: number; type: 'compute'; request: ComputeRequest }
   | { id: number; type: 'export'; request: ExportRequest }
   | { id: number; type: 'dashboard'; marcas: string[] }
+  | { id: number; type: 'exportTop'; marcas: string[] }
   | { id: number; type: 'drivers'; request: DriversRequest }
   | { id: number; type: 'setHistory'; months: { mes: string; datos: string }[] }
   | { id: number; type: 'prepareHistory'; ventasFile: string; overrides: ColumnOverrides; extraMarginAliases: string[] }
