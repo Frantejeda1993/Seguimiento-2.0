@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildDatasets, type RawRow } from './columns'
-import { calculateCompras } from './compras'
+import { calculateCompras, clasificarLiquidacion } from './compras'
 
 const TODAY = new Date(2026, 10, 28)
 
@@ -38,5 +38,14 @@ describe('calculateCompras', () => {
     expect([b.mesesCompra, b.pedido, b.demandaMensual]).toEqual([3, 25, 10])
     expect(b.motivo).toContain('en 3 meses')
     expect(res.rows.find((r) => r.sku === 'A')!.pedido).toBe(15)
+  })
+})
+
+describe('clasificarLiquidacion', () => {
+  it('separa sin demanda, lenta y con salida', () => {
+    expect(clasificarLiquidacion(50, 0)).toEqual({ tipo: 'sin-demanda', meses: null })
+    expect(clasificarLiquidacion(120, 60)).toEqual({ tipo: 'lenta', meses: 24 })      // 5/mes → 24 meses
+    expect(clasificarLiquidacion(30, 60)).toEqual({ tipo: 'con-salida', meses: 6 })   // 5/mes → 6 meses
+    expect(clasificarLiquidacion(60, 60).tipo).toBe('con-salida')                       // justo 12 meses
   })
 })

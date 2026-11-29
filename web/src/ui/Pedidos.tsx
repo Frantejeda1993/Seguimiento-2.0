@@ -1,6 +1,6 @@
 /** Pantalla de pedido: revisar, ajustar y exportar las cantidades a comprar. */
 import { useCallback, useMemo, useState } from 'react'
-import type { Alerta, CompraRow, ComprasResult, Referencia } from '../core/compras'
+import type { Alerta, CompraRow, ComprasResult, Liquidacion, Referencia } from '../core/compras'
 import type { SeasonalMode } from '../core/forecast'
 import { fmtDec, fmtDec2, fmtEur, fmtInt, fmtPct, fmtPeriod } from './format'
 
@@ -17,6 +17,8 @@ export interface Edits {
 interface Props {
   compras: ComprasResult
   marcas: string[]
+  /** Filtro de marca común a toda la app (vacío = todas). */
+  marcasSel: string[]
   edits: Edits
   onEdit: (sku: string, pedido: number | null) => void
   onNota: (sku: string, nota: string) => void
@@ -46,6 +48,30 @@ function AlertChip({ a }: { a: Alerta }) {
   return <span className={`chip chip-${a.toLowerCase()}`} title={ALERT_INFO[a].help}>{ALERT_INFO[a].label}</span>
 }
 
+const LIQ_INFO: Record<Liquidacion, { label: string; help: string }> = {
+  'sin-demanda': { label: 'Sin demanda', help: 'No se ha vendido nada en los últimos 12 meses: hay que liquidarlo activamente.' },
+  lenta: { label: 'Lenta', help: 'Al ritmo de los últimos 12 meses tardaría más de 12 meses en venderse.' },
+  'con-salida': { label: 'Con salida', help: 'Al ritmo de los últimos 12 meses se vende en 12 meses o menos.' },
+  parado: {
+    label: 'Activo sin ventas',
+    help: 'No está descatalogado, pero tiene stock y no ha vendido nada en 12 meses; no se está comprando, no tiene pedidos de clientes y no ha entrado en los últimos 6 meses.',
+  },
+}
+
+/** Alerta y, en las de liquidar, cuánta salida tiene el stock. */
+function AlertCell({ r }: { r: CompraRow }) {
+  if (!r.liquidacion) return <AlertChip a={r.alerta} />
+  const i = LIQ_INFO[r.liquidacion]
+  return (
+    <span className="alert-cell" title={i.help}>
+      <AlertChip a="LIQUIDACION" />
+      <span className={`liq liq-${r.liquidacion}`}>
+        {i.label}{r.mesesParaVender !== null ? ` · ${r.mesesParaVender >= 100 ? '+99' : fmtInt(Math.ceil(r.mesesParaVender))} m` : ''}
+      </span>
+    </span>
+  )
+}
+
 function Sparkline({ values }: { values: number[] }) {
   if (!values.length) return <span className="muted small">Sin ventas en los últimos 12 meses</span>
   const w = 220
@@ -67,17 +93,11 @@ export function Pedidos(p: Props) {
   const { compras, edits } = p
   const [q, setQ] = useState('')
   const [alerta, setAlerta] = useState<AlertFilter>('todas')
-  const [marcasSel, setMarcasSel] = useState<string[]>([])
   const [soloPedido, setSoloPedido] = useState(true)
   const [soloEditados, setSoloEditados] = useState(false)
   const [sel, setSel] = useState<string | null>(null)
-  const [showMarcas, setShowMarcas] = useState(false)
-  const [marcaQ, setMarcaQ] = useState('')
-  const marcasVisibles = useMemo(() => {
-    const norm = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-    const q = norm(marcaQ.trim())
-    return q ? p.marcas.filter((m) => norm(m).includes(q)) : p.marcas
-  }, [p.marcas, marcaQ])
+  const [soloNuevos, setSoloNuevos] = useState(false)
+  const [liq, setLiq] = useState<'' | Liquidacion>('')
   const [showHorizon, setShowHorizon] = useState(false)
   const [sorted, setSorted] = useState<CompraRow[]>([])
 
@@ -86,21 +106,27 @@ export function Pedidos(p: Props) {
   const relevante = useCallback((r: CompraRow) => final(r) > 0 || r.alerta === 'REVISAR' || r.alerta === 'FALTANTE_DO', [final])
 
   const base = useMemo(() => {
-    const marcaSet = new Set(marcasSel)
+    const marcaSet = new Set(p.marcasSel)
     return compras.rows.filter((r) => !marcaSet.size || (r.marca !== null && marcaSet.has(r.marca)))
-  }, [compras.rows, marcasSel])
+  }, [compras.rows, p.marcasSel])
+
 
   const counts = useMemo(() => {
     const c = { todas: 0, FALTANTE_DO: 0, LIQUIDACION: 0, REVISAR: 0, sin: 0 }
     for (const r of base) {
       // Las alertas se cuentan siempre; "Todas" y "Sin alerta" respetan el filtro de pedido.
-      if (r.alerta) c[r.alerta]++
+      // "Liquidar" incluye los activos sin ventas (`liquidacion` sin alerta de cálculo).
+      if (r.alerta && r.alerta !== 'LIQUIDACION') c[r.alerta]++
+      if (r.liquidacion) c.LIQUIDACION++
       if (soloPedido && !relevante(r)) continue
       c.todas++
-      if (!r.alerta) c.sin++
+      if (!r.alerta && !r.liquidacion) c.sin++
     }
     return c
   }, [base, soloPedido, relevante])
+
+  // Nuevos dentro de la vista actual (respeta "Solo con pedido o a revisar").
+  const nNuevos = useMemo(() => base.filter((r) => r.nuevo && (!soloPedido || relevante(r))).length, [base, soloPedido, relevante])
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
@@ -109,11 +135,28 @@ export function Pedidos(p: Props) {
       const porAlerta = alerta !== 'todas' && alerta !== 'sin'
       if (soloPedido && !porAlerta && !relevante(r)) return false
       if (soloEditados && edits.pedidoFinal[r.sku] === undefined) return false
-      if (alerta === 'sin' ? r.alerta !== '' : alerta !== 'todas' && r.alerta !== alerta) return false
+      if (soloNuevos && !r.nuevo) return false
+      if (alerta === 'LIQUIDACION' && liq && r.liquidacion !== liq) return false
+      if (alerta === 'LIQUIDACION' ? !r.liquidacion
+        : alerta === 'sin' ? r.alerta !== '' || !!r.liquidacion
+          : alerta !== 'todas' && r.alerta !== alerta) return false
       if (needle && !r.sku.toLowerCase().includes(needle) && !(r.descripcion ?? '').toLowerCase().includes(needle)) return false
       return true
     })
-  }, [base, q, alerta, soloPedido, soloEditados, relevante, edits.pedidoFinal])
+  }, [base, q, alerta, liq, soloPedido, soloEditados, soloNuevos, relevante, edits.pedidoFinal])
+
+  // Resumen de lo que hay que liquidar (con el filtro de marca), valorado a precio de compra.
+  const liquidar = useMemo(() => {
+    const c = { 'sin-demanda': { n: 0, uds: 0, valor: 0 }, lenta: { n: 0, uds: 0, valor: 0 }, 'con-salida': { n: 0, uds: 0, valor: 0 }, parado: { n: 0, uds: 0, valor: 0 } }
+    for (const r of base) {
+      if (!r.liquidacion) continue
+      const x = c[r.liquidacion]
+      x.n++
+      x.uds += r.unidadesLiquidar
+      x.valor += r.valorLiquidar
+    }
+    return c
+  }, [base])
 
   const totals = useMemo(() => {
     let lineas = 0
@@ -135,10 +178,17 @@ export function Pedidos(p: Props) {
   const selected = sel ? compras.rows.find((r) => r.sku === sel) ?? null : null
 
   const columns = useMemo((): Column<CompraRow>[] => [
-    { key: 'sku', header: 'SKU', width: 120, sort: (r) => r.sku, render: (r) => <span className="mono">{r.sku}</span> },
+    {
+      key: 'sku', header: 'SKU', width: 168, sort: (r) => r.sku,
+      render: (r) => <span className="sku-cell"><span className="mono">{r.sku}</span><NuevoChip r={r} /></span>,
+    },
     { key: 'desc', header: 'Descripción', width: 260, sort: (r) => r.descripcion ?? '', render: (r) => <span className="ellipsis" title={r.descripcion ?? ''}>{r.descripcion ?? '—'}</span> },
     { key: 'marca', header: 'Marca', width: 110, sort: (r) => r.marca ?? '', render: (r) => r.marca ?? '—' },
-    { key: 'alerta', header: 'Alerta', width: 100, sort: (r) => r.alerta, render: (r) => <AlertChip a={r.alerta} /> },
+    {
+      key: 'alerta', header: 'Alerta', width: 196, render: (r) => <AlertCell r={r} />,
+      // Ordena por alerta y, dentro de liquidar, de menos a más salida.
+      sort: (r) => `${r.alerta}|${r.liquidacion === 'sin-demanda' ? 0 : r.liquidacion === 'lenta' ? 1 : r.liquidacion ? 2 : 3}|${String(Math.round(9999 - (r.mesesParaVender ?? 9999))).padStart(4, '0')}`,
+    },
     { key: 'stock', header: 'Stock', width: 70, align: 'right', sort: (r) => r.stock, render: (r) => fmtInt(r.stock) },
     { key: 'recibir', header: 'Recibir', width: 74, align: 'right', sort: (r) => r.pendienteRecibir, title: 'Pendiente de recibir (compras, fabricación y tránsito)', render: (r) => fmtInt(r.pendienteRecibir) },
     { key: 'servir', header: 'Servir', width: 70, align: 'right', sort: (r) => r.pendienteServir, title: 'Pendiente de servir (cartera + reservas)', render: (r) => fmtInt(r.pendienteServir) },
@@ -191,49 +241,6 @@ export function Pedidos(p: Props) {
           ))}
         </div>
         <div className="pop">
-          <button type="button" onClick={() => setShowMarcas((v) => !v)} aria-expanded={showMarcas}>
-            Marcas{marcasSel.length ? ` (${marcasSel.length})` : ''} <Icon name="chevronDown" size={14} />
-          </button>
-          {showMarcas && (
-            <div className="pop-panel" role="dialog" aria-label="Filtrar por marca">
-              <input type="search" placeholder="Escribe la marca…" value={marcaQ} autoFocus
-                aria-label="Buscar marca" onChange={(e) => setMarcaQ(e.target.value)}
-                onKeyDown={(e) => {
-                  // Enter con una sola coincidencia la marca o desmarca.
-                  if (e.key === 'Enter' && marcasVisibles.length === 1) {
-                    const m = marcasVisibles[0]
-                    setMarcasSel((s) => (s.includes(m) ? s.filter((x) => x !== m) : [...s, m]))
-                    setMarcaQ('')
-                  }
-                  if (e.key === 'Escape') setShowMarcas(false)
-                }} />
-              <div className="pop-actions">
-                <button type="button" className="link" onClick={() => setMarcasSel([])}>Todas</button>
-                {marcaQ && marcasVisibles.length > 0 && (
-                  <button type="button" className="link"
-                    onClick={() => setMarcasSel((s) => [...new Set([...s, ...marcasVisibles])])}>
-                    Marcar {marcasVisibles.length === 1 ? 'esta' : `estas ${marcasVisibles.length}`}
-                  </button>
-                )}
-                <button type="button" className="link" onClick={() => setShowMarcas(false)}>Cerrar</button>
-              </div>
-              {marcasSel.length > 0 && (
-                <div className="muted small">Seleccionadas: {marcasSel.join(', ')}</div>
-              )}
-              <div className="pop-list">
-                {marcasVisibles.length === 0 && <div className="muted small">Ninguna marca contiene «{marcaQ}».</div>}
-                {marcasVisibles.map((m) => (
-                  <label key={m} className="check">
-                    <input type="checkbox" checked={marcasSel.includes(m)}
-                      onChange={(e) => setMarcasSel((s) => (e.target.checked ? [...s, m] : s.filter((x) => x !== m)))} />
-                    {m}
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-        <div className="pop">
           <button type="button" onClick={() => setShowHorizon((v) => !v)} aria-expanded={showHorizon}
             title="Meses de compra específicos por marca (plazo del proveedor + revisión)">
             Meses por marca{marcaHorizons.length ? ` (${marcaHorizons.length})` : ''} <Icon name="chevronDown" size={14} />
@@ -245,9 +252,26 @@ export function Pedidos(p: Props) {
         </div>
         <label className="check"><input type="checkbox" checked={soloPedido} onChange={(e) => setSoloPedido(e.target.checked)} /> Solo con pedido o a revisar</label>
         <label className="check"><input type="checkbox" checked={soloEditados} onChange={(e) => setSoloEditados(e.target.checked)} /> Solo editados ({nEdits})</label>
+        <label className="check" title="Empezaron a venderse en los últimos 6 meses, o aún no han vendido pero tienen compras en camino">
+          <input type="checkbox" checked={soloNuevos} onChange={(e) => setSoloNuevos(e.target.checked)} /> Solo nuevos ({fmtInt(nNuevos)})
+        </label>
         {nEdits > 0 && <button type="button" className="link" onClick={p.onClearEdits}>Descartar ediciones</button>}
       </div>
 
+      {alerta === 'LIQUIDACION' && (
+        <div className="toolbar liq-bar">
+          <span className="muted small">Stock a liquidar (valorado a coste) según lo vendido en los últimos 12 meses:</span>
+          <div className="seg" role="group" aria-label="Salida del stock a liquidar">
+            <button type="button" className={liq === '' ? 'on' : ''} onClick={() => setLiq('')}>Todas</button>
+            {(Object.keys(LIQ_INFO) as Liquidacion[]).map((k) => (
+              <button key={k} type="button" className={liq === k ? 'on' : ''} onClick={() => setLiq(k)} title={LIQ_INFO[k].help}>
+                {LIQ_INFO[k].label} <span className="count">{fmtInt(liquidar[k].n)}</span>
+                <span className="muted small"> · {fmtEur(liquidar[k].valor)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="pedidos-body">
         <div className="table-wrap">
           <VirtualTable
@@ -341,7 +365,15 @@ function Detail({ r, final, nota, onNota, onClose, cutoff, rows, modo, onModo, r
         </div>
         <button type="button" className="icon" onClick={onClose} aria-label="Cerrar detalle"><Icon name="x" /></button>
       </header>
-      {r.alerta && <AlertChip a={r.alerta} />}
+      {(r.alerta || r.nuevo) && <div className="chips">{r.alerta && <AlertCell r={r} />}<NuevoChip r={r} /></div>}
+      {r.liquidacion && (
+        <p className="muted small">
+          A liquidar: {fmtInt(r.unidadesLiquidar)} uds ({fmtEur(r.valorLiquidar)} a coste).
+          {' '}Vendidas en 12 meses: {fmtInt(r.demanda12M)}.
+          {r.mesesParaVender !== null ? ` Al ritmo actual se venderían en unos ${fmtInt(Math.ceil(r.mesesParaVender))} meses.` : ' Sin ventas: no saldrá sola.'}
+          {r.liquidacion === 'parado' ? ' No está descatalogado: confirmar antes de liquidar.' : ''}
+        </p>
+      )}
       <p className="motivo">{r.motivo}</p>
       <h4>Unidades vendidas · 12 meses hasta {fmtPeriod(cutoff)}</h4>
       <Sparkline values={r.serie12} />
@@ -349,6 +381,7 @@ function Detail({ r, final, nota, onNota, onClose, cutoff, rows, modo, onModo, r
       <ReferenciaPanel key={r.sku} r={r} rows={rows} referencia={referencia} onSave={onReferencia} />
       <dl className="kv">
         <dt>Patrón</dt><dd>{r.patron}</dd>
+        <dt>Vende desde</dt><dd>{r.mesesVendiendo ? `${fmtPeriod(cutoff - r.mesesVendiendo + 1)} (${fmtInt(r.mesesVendiendo)} meses)` : 'Aún no ha vendido'}</dd>
         <dt>Tendencia</dt><dd>{r.tendencia} ({fmtPct(r.tendenciaPct)}/mes)</dd>
         <dt>Meses de compra</dt><dd>{fmtDec(r.mesesCompra)}</dd>
         <dt>Temporada</dt><dd>{r.fuenteEstacional ? <>×{fmtDec2(r.factorEstacional)} (perfil {ORIGEN[r.fuenteEstacional]})</> : 'Sin ajuste'}</dd>
@@ -492,4 +525,12 @@ function ReferenciaPanel({ r, rows, referencia, onSave }: {
       </div>
     </section>
   )
+}
+
+/** Marca de artículo nuevo: empezó a venderse hace 6 meses o menos, o aún no ha vendido. */
+function NuevoChip({ r }: { r: CompraRow }) {
+  if (!r.nuevo) return null
+  return r.nuevo === 'nuevo'
+    ? <span className="chip chip-nuevo" title={`Empezó a venderse hace ${r.mesesVendiendo} ${r.mesesVendiendo === 1 ? 'mes' : 'meses'}`}>Nuevo</span>
+    : <span className="chip chip-nuevo" title="Aún no ha vendido; tiene compras en camino">Nuevo · sin ventas</span>
 }

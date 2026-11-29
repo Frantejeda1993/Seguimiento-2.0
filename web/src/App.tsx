@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ColumnIssue, ColumnOverrides } from './core/columns'
 import type { FileKind } from './core/detect'
 import { getEngineClient } from './worker/client'
-import type { ComputeResult, ParsedFile } from './worker/engine'
+import type { ComputeResult, ParsedFile, Vista } from './worker/engine'
 import { fmtDec, fmtInt, fmtPeriod, todayIso } from './ui/format'
 import { Pedidos, type Edits } from './ui/Pedidos'
 import { Upload } from './ui/Upload'
@@ -15,6 +15,7 @@ import {
   type AccessCheck, type Ajustes, type IndexEntry, type SavedFile,
 } from './firebase/service'
 import { Dashboard } from './ui/Dashboard'
+import { MarcaFilter } from './ui/MarcaFilter'
 import { Historico } from './ui/Historico'
 import { Seguimiento } from './ui/Seguimiento'
 import { Login, NotAuthorized } from './ui/Login'
@@ -98,6 +99,8 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
   const [horizon, setHorizon] = useStored('horizonMonths', 2)
   const [horizonByMarca, setHorizonByMarca] = useStored<Record<string, number>>('horizonByMarca', {})
   const [seasonal, setSeasonal] = useStored('ajusteTemporada', true)
+  // Filtro de marca común a toda la app (se recuerda entre sesiones).
+  const [marcasSel, setMarcasSel] = useStored<string[]>('marcas', [])
   // Ajustes por artículo compartidos (temporada y referencia), en tiempo real.
   const [ajustes, setAjustes] = useState<Ajustes>({ temporada: {}, referencias: {} })
   useEffect(() => onAjustes(setAjustes, (e) => setError(`No se pudieron leer los ajustes por artículo: ${e.message}`)), [])
@@ -282,17 +285,32 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
     setEdits((e) => ({ ...e, notas: { ...e.notas, [sku]: nota } }))
   }, [setEdits])
 
+  // Solo cuentan las marcas que existen en los datos cargados.
+  const marcasVigentes = useMemo(
+    () => (result ? marcasSel.filter((m) => result.marcas.includes(m)) : []), [result, marcasSel])
+  const [vista, setVista] = useState<Vista | null>(null)
+  useEffect(() => {
+    if (!result) return
+    if (!marcasVigentes.length) {
+      setVista(null)
+      return
+    }
+    let vivo = true
+    client.vista(marcasVigentes).then((v) => vivo && setVista(v)).catch((e: Error) => setError(e.message))
+    return () => { vivo = false }
+  }, [client, result, marcasVigentes])
+
   const onExport = useCallback(async (skus: string[], soloConPedido: boolean, completo: boolean) => {
     setExporting(true)
     try {
-      const bytes = await client.exportPedido({ skus, pedidoFinal: edits.pedidoFinal, notas: edits.notas, soloConPedido, completo })
+      const bytes = await client.exportPedido({ skus, pedidoFinal: edits.pedidoFinal, notas: edits.notas, soloConPedido, completo, marcas: marcasVigentes })
       download(bytes, `${completo ? 'seguimiento' : 'pedido'}_${today.replace(/-/g, '')}.xlsx`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setExporting(false)
     }
-  }, [client, edits, today])
+  }, [client, edits, today, marcasVigentes])
 
   /** Compara el fichero de ventas con el histórico y propone qué guardar. */
   const prepareHistory = useCallback(async () => {
@@ -377,6 +395,7 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
           <button type="button" className="icon" onClick={onSignOut} aria-label="Salir"><Icon name="logOut" size={18} /></button>
         </div>
         <div className="context">
+          {result && <MarcaFilter marcas={result.marcas} value={marcasVigentes} onChange={setMarcasSel} />}
           <label title="Fecha de cálculo: la previsión usa los meses cerrados anteriores a esta fecha">
             Fecha
             <input type="date" value={today} onChange={(e) => e.target.value && setToday(e.target.value)} />
@@ -435,7 +454,7 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
             } />
         )}
         {tab === 'pedido' && result && (
-          <Pedidos compras={result.compras} marcas={result.marcas} edits={edits} onEdit={onEdit} onNota={onNota}
+          <Pedidos compras={result.compras} marcas={result.marcas} marcasSel={marcasVigentes} edits={edits} onEdit={onEdit} onNota={onNota}
             onClearEdits={() => setEdits({ pedidoFinal: {}, notas: {} })}
             horizonByMarca={horizonByMarca} horizonMonths={horizon} onHorizonByMarca={setHorizonByMarca}
             onExport={onExport} exporting={exporting}
@@ -444,11 +463,11 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
             onReferencia={(sku, r) => void setReferencia(sku, r, email).catch((e: Error) => setError(`No se pudo guardar: ${e.message}`))} />
         )}
         {tab === 'dashboard' && result && (
-          <Dashboard client={client} base={result.dashboard} marcas={result.marcas} rows={result.compras.rows} edits={edits} />
+          <Dashboard client={client} data={vista?.dashboard ?? result.dashboard} sel={marcasVigentes} rows={result.compras.rows} edits={edits} />
         )}
         {(tab === 'clientes' || tab === 'zonas') && result && (
-          result[tab]
-            ? <Seguimiento key={tab} kind={tab} data={result[tab]!} client={client} />
+          (vista ?? result)[tab]
+            ? <Seguimiento key={tab} kind={tab} data={(vista ?? result)[tab]!} client={client} marcas={marcasVigentes} />
             : <div className="empty-state">Las ventas cargadas no traen {tab === 'clientes' ? 'clientes' : 'zonas (columna «Representante del cliente»)'}.</div>
         )}
       </main>

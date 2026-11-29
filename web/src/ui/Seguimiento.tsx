@@ -20,7 +20,7 @@ const pctCls = (v: number | null) => (v === null ? 'muted' : v > 0.5 ? 'pos' : v
 const idOf = (kind: Kind, r: Row) => (kind === 'clientes' ? (r as ClienteRow).cod : (r as ZonaRow).zona)
 const nameOf = (kind: Kind, r: Row) => (kind === 'clientes' ? (r as ClienteRow).cliente ?? (r as ClienteRow).cod : (r as ZonaRow).zona)
 
-export function Seguimiento({ kind, data, client }: { kind: Kind; data: SeguimientoResult<Row>; client: EngineClient }) {
+export function Seguimiento({ kind, data, client, marcas }: { kind: Kind; data: SeguimientoResult<Row>; client: EngineClient; marcas: string[] }) {
   const [q, setQ] = useState('')
   const [zona, setZona] = useState('')
   const [tendencia, setTendencia] = useState('')
@@ -156,23 +156,23 @@ export function Seguimiento({ kind, data, client }: { kind: Kind; data: Seguimie
             onRowClick={(r) => setSel(idOf(kind, r) === sel ? null : idOf(kind, r))}
             initialSort={{ key: 'ytd', desc: true }} empty="Nada cumple los filtros" />
         </div>
-        {selected && <SeguimientoDetail kind={kind} r={selected} end={data.end} anios={data.anios} client={client} onClose={() => setSel(null)} />}
+        {selected && <SeguimientoDetail kind={kind} r={selected} end={data.end} anios={data.anios} client={client} marcas={marcas} onClose={() => setSel(null)} />}
       </div>
     </section>
   )
 }
 
-function SeguimientoDetail({ kind, r, end, anios, client, onClose }: {
-  kind: Kind; r: Row; end: number; anios: [number, number]; client: EngineClient; onClose: () => void
+function SeguimientoDetail({ kind, r, end, anios, client, marcas, onClose }: {
+  kind: Kind; r: Row; end: number; anios: [number, number]; client: EngineClient; marcas: string[]; onClose: () => void
 }) {
   const [drivers, setDrivers] = useState<Drivers | null>(null)
   const id = idOf(kind, r)
   useEffect(() => {
     let vivo = true
     setDrivers(null)
-    client.drivers({ tipo: kind === 'clientes' ? 'cliente' : 'zona', ids: [id] }).then((d) => vivo && setDrivers(d)).catch(() => undefined)
+    client.drivers({ tipo: kind === 'clientes' ? 'cliente' : 'zona', ids: [id], marcas }).then((d) => vivo && setDrivers(d)).catch(() => undefined)
     return () => { vivo = false }
-  }, [client, kind, id])
+  }, [client, kind, id, marcas])
   const meses = Object.entries(r.meses).map(([label, value]) => ({ label, value }))
   const s: SeguimientoRow = r
   return (

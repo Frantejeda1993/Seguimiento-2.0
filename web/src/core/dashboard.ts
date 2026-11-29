@@ -47,6 +47,8 @@ export interface Dashboard {
     sinCubrirUds: number
     sinCubrirValor: number
   }
+  /** Stock a liquidar (descatalogado u obsoleto) por salida, valorado a precio de compra. */
+  liquidar: Record<'sin-demanda' | 'lenta' | 'con-salida' | 'parado', { n: number; uds: number; valor: number }>
   /** Artículos comprables con demanda prevista, por meses de stock disponible. */
   cobertura: { critico: number; bajo: number; normal: number; alto: number }
 }
@@ -121,6 +123,7 @@ export function buildDashboard(ventasAll: readonly Venta[], rowsAll: readonly Co
 
   const stock = { valor: 0, recibirUds: 0, recibirValor: 0, servirUds: 0, servirValor: 0, sinCubrirUds: 0, sinCubrirValor: 0 }
   const cobertura = { critico: 0, bajo: 0, normal: 0, alto: 0 }
+  const liquidar = { 'sin-demanda': { n: 0, uds: 0, valor: 0 }, lenta: { n: 0, uds: 0, valor: 0 }, 'con-salida': { n: 0, uds: 0, valor: 0 }, parado: { n: 0, uds: 0, valor: 0 } }
   for (const r of rows) {
     stock.valor += r.stockValor
     stock.recibirUds += r.pendienteRecibir
@@ -130,6 +133,12 @@ export function buildDashboard(ventasAll: readonly Venta[], rowsAll: readonly Co
     const sinCubrir = Math.max(0, r.pendienteServir - Math.max(0, r.stock))
     stock.sinCubrirUds += sinCubrir
     stock.sinCubrirValor += sinCubrir * r.precioVentaMedio
+    if (r.liquidacion) {
+      const x = liquidar[r.liquidacion]
+      x.n++
+      x.uds += r.unidadesLiquidar
+      x.valor += r.valorLiquidar
+    }
     if (r.mesesStock === null || r.alerta === 'LIQUIDACION' || r.alerta === 'FALTANTE_DO') continue
     if (r.mesesStock < 1) cobertura.critico++
     else if (r.mesesStock < 2) cobertura.bajo++
@@ -137,7 +146,7 @@ export function buildDashboard(ventasAll: readonly Venta[], rowsAll: readonly Co
     else cobertura.alto++
   }
 
-  return { cutoff, mes, ytd, enCurso, serie, top, stock, cobertura }
+  return { cutoff, mes, ytd, enCurso, serie, top, stock, cobertura, liquidar }
 }
 
 /** Variación relativa; null si no hay base con la que comparar. */

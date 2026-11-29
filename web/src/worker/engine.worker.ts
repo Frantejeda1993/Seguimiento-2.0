@@ -35,6 +35,9 @@ scope.onmessage = (ev: MessageEvent<Request>) => {
         reply({ id: req.id, ok: true, value: bytes }, [bytes.buffer])
         break
       }
+      case 'vista':
+        reply({ id: req.id, ok: true, value: engine.vista(req.marcas) })
+        break
       case 'drivers':
         reply({ id: req.id, ok: true, value: engine.drivers(req.request) })
         break
