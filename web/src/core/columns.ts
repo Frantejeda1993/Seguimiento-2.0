@@ -164,6 +164,8 @@ export interface StockRow {
   transito: number
   /** `Total Pendiente Recibir` si el fichero trae esa columna. */
   totalPendiente: number | null
+  /** Descripción del artículo en el fichero de stock, si la trae. */
+  descripcion: string | null
 }
 
 export interface Recepcion {
@@ -176,6 +178,7 @@ export interface InventarioRow {
   unidades: number
   importe: number
   marca: string | null
+  descripcion: string | null
 }
 
 const isBlank = (v: unknown): boolean =>
@@ -272,6 +275,8 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
 
   const totalNorm = sHeaders.find((h) => h.toLowerCase() === 'total pendiente recibir') ?? null
   const totalCol = totalNorm ? sh.original(totalNorm) : null
+  const descNorm = findColumn(sHeaders, ['Descripción', 'Descripcion', 'Descripción Artículo', 'Descripcion Articulo'])
+  const descCol = descNorm ? sh.original(descNorm) : null
   const stock: StockRow[] = []
   for (const r of stockRaw) {
     const articulo = idOf(r[sc['Artículo']])
@@ -286,6 +291,7 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
       pendFabricacion: toNumber0(r[sc['Pendiente Entrar Fabricación']]),
       transito: toNumber0(r[sc['En Tránsito']]),
       totalPendiente: totalCol ? toNumber0(r[totalCol]) : null,
+      descripcion: descCol ? textOf(r[descCol]) : null,
     })
   }
 
@@ -316,12 +322,14 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
     const units = find(['Unidades'])
     const amount = find(['Importe'])
     const brand = find(['Clave 1', 'Marca'])
+    const desc = find(['Descripción Artículo', 'Descripcion Articulo', 'Descripción', 'Descripcion'])
     if (art && units && amount) {
       inventario = ir.map((r) => ({
         articulo: idOf(r[art]),
         unidades: toNumber0(r[units]),
         importe: toNumber0(r[amount]),
         marca: brand ? textOf(r[brand]) : null,
+        descripcion: desc ? textOf(r[desc]) : null,
       }))
     }
   }

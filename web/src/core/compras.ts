@@ -256,6 +256,15 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
     if (v.marca !== null && !marca.has(v.articulo)) marca.set(v.articulo, v.marca)
     if (v.descripcion !== null && !descripcion.has(v.articulo)) descripcion.set(v.articulo, v.descripcion)
   }
+  // Artículos sin ventas: descripción del stock o, si no, del inventario valorado; marca del inventario.
+  for (const s of ds.stock) {
+    if (s.descripcion !== null && !descripcion.has(s.articulo)) descripcion.set(s.articulo, s.descripcion)
+  }
+  for (const r of ds.inventario ?? []) {
+    if (r.articulo === null) continue
+    if (r.descripcion !== null && !descripcion.has(r.articulo)) descripcion.set(r.articulo, r.descripcion)
+    if (r.marca !== null && !marca.has(r.articulo)) marca.set(r.articulo, r.marca)
+  }
 
   // Último mes cerrado y ventana de 12 meses.
   const maxP = ventas.reduce((m, v) => Math.max(m, v.p), -Infinity)

@@ -355,6 +355,7 @@ class InventoryManager:
         stock = aggregate_stock(stock)
         skus=pd.Index(ventas['Artículo']).union(pd.Index(stock['Artículo'])).unique(); compras=pd.DataFrame({'SKU':skus})
         for target,col in [('Marca','Clave 1'),('Descripción','Descripción Artículo')]: compras[target]=compras.SKU.map(ventas.groupby('Artículo')[col].first())
+        self._fill_from_master(compras, stock)
         cutoff=closed_end(ventas,self.today); periods=pd.to_datetime(dict(year=ventas['Año Factura'].astype(int), month=ventas['Mes Factura'].astype(int), day=1)).dt.to_period('M'); recent=ventas.loc[(periods<=cutoff)&(periods>=cutoff-11)]
         base=recent if not recent.empty else ventas
         def weighted(frame, value, weight):
@@ -430,6 +431,30 @@ class InventoryManager:
         precio_venta.loc[sin_venta] = compras.loc[sin_venta, 'Precio Compra'] / (1.0 - factor_margen.loc[sin_venta])
         compras['MARGEN PEDIDO'] = compras['PEDIDO'] * precio_venta * factor_margen
         self.compras_df=compras; return compras
+
+    def _fill_from_master(self, compras: pd.DataFrame, stock: pd.DataFrame) -> None:
+        """Artículos sin ventas: descripción del stock o, si no, del inventario valorado; marca
+        del inventario. Así no salen sin nombre y el filtro de marca no los pierde."""
+        def first_text(df, key, col):
+            v = df[[key, col]].dropna()
+            v = v[v[col].astype(str).str.strip().ne('')]
+            return v.groupby(key)[col].first()
+        desc_aliases = ('Descripción', 'Descripcion', 'Descripción Artículo', 'Descripcion Articulo')
+        sd = self._find_existing_column(stock, desc_aliases)
+        if sd:
+            compras['Descripción'] = compras['Descripción'].fillna(compras.SKU.map(first_text(stock, 'Artículo', sd)))
+        inv = self.stock_value_df
+        if inv is None or inv.empty:
+            return
+        ia = self._find_existing_column(inv, ('Código Artículo', 'Codigo Articulo', 'Artículo', 'Articulo'))
+        if not ia:
+            return
+        idesc = self._find_existing_column(inv, ('Descripción Artículo', 'Descripcion Articulo', 'Descripción', 'Descripcion'))
+        if idesc:
+            compras['Descripción'] = compras['Descripción'].fillna(compras.SKU.map(first_text(inv, ia, idesc)))
+        im = self._find_existing_column(inv, ('Clave 1', 'Marca'))
+        if im:
+            compras['Marca'] = compras['Marca'].fillna(compras.SKU.map(first_text(inv, ia, im)))
 
     def _cobertura(self, cutoff) -> dict:
         """Meses ya pasados desde el último cerrado y fracción que queda del mes en curso."""
