@@ -451,3 +451,20 @@ h3, h4 { letter-spacing: .01em; }
 @media (max-width: 700px) {
   .detail { bottom: calc(60px + env(safe-area-inset-bottom)); }
 }
+
+.sku-cell { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.chip-nuevo { color: var(--accent); background: var(--accent-soft); }
+.chip-filtro { color: var(--accent); background: var(--accent-soft); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+button.filtro-activo { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.context .pop-panel { left: auto; right: 0; }
+
+.alert-cell { display: inline-flex; align-items: center; gap: 6px; }
+.liq { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.liq-sin-demanda { color: var(--critical); }
+.liq-lenta { color: var(--serious); }
+.liq-con-salida { color: var(--pos); }
+.liq-bar { padding-top: 0; }
+.liq-list li { grid-template-columns: 110px 1fr auto; }
+.liq-parado { color: var(--accent); }
+.liq-list li { grid-template-columns: 140px 1fr auto; }

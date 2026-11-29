@@ -68,11 +68,22 @@ export interface ExportRequest {
   soloConPedido: boolean
   /** Añade las hojas de Clientes y Zonas. */
   completo?: boolean
+  /** Filtro de marca para las hojas de Clientes y Zonas (vacío = todas). */
+  marcas?: string[]
 }
 
 export interface DriversRequest {
   tipo: 'cliente' | 'zona'
   ids: string[]
+  /** Solo ventas de estas marcas (vacío = todas). */
+  marcas?: string[]
+}
+
+export interface Vista {
+  marcas: string[]
+  dashboard: Dashboard
+  clientes: SeguimientoResult<ClienteRow> | null
+  zonas: SeguimientoResult<ZonaRow> | null
 }
 
 export interface Drivers {
@@ -227,6 +238,27 @@ export class Engine {
     return buildDashboard(this.datasets.ventas, this.last.compras.rows, this.last.compras.cutoff, marcas)
   }
 
+  /** Ventas de esas marcas (todas si la lista está vacía). */
+  private ventasDe(marcas: string[]) {
+    const ventas = this.datasets?.ventas ?? []
+    if (!marcas.length) return ventas
+    const set = new Set(marcas)
+    return ventas.filter((v) => v.marca !== null && set.has(v.marca))
+  }
+
+  /** Dashboard, clientes y zonas calculados solo con las ventas de esas marcas. */
+  vista(marcas: string[]): Vista {
+    if (!this.last || !this.datasets) throw new Error('Primero hay que calcular')
+    if (!marcas.length) return { marcas, dashboard: this.last.dashboard, clientes: this.last.clientes, zonas: this.last.zonas }
+    const ventas = this.ventasDe(marcas)
+    return {
+      marcas,
+      dashboard: this.dashboard(marcas),
+      clientes: buildClientesTable(ventas, this.lastToday),
+      zonas: buildZonasTable(ventas, this.lastToday),
+    }
+  }
+
   /** Top 20 de los últimos 12 meses (por unidades y por importe) en Excel, con el filtro de marca. */
   exportTop(marcas: string[]): Uint8Array {
     const { top } = this.dashboard(marcas)
@@ -245,7 +277,7 @@ export class Engine {
   drivers(req: DriversRequest): Drivers {
     if (!this.last || !this.datasets) throw new Error('Primero hay que calcular')
     const ids = new Set(req.ids)
-    const ventas = this.datasets.ventas.filter((v) => ids.has(req.tipo === 'cliente' ? v.cliente : cleanZona(v.zona)))
+    const ventas = this.ventasDe(req.marcas ?? []).filter((v) => ids.has(req.tipo === 'cliente' ? v.cliente : cleanZona(v.zona)))
     const desc = new Map(this.last.compras.rows.map((r) => [r.sku, r.descripcion]))
     const { up, down } = skuDrivers(ventas, this.lastToday, 10)
     const conDesc = (d: SkuDriver) => ({ ...d, descripcion: desc.get(d.articulo) ?? null })
@@ -258,7 +290,7 @@ export class Engine {
     const bySku = new Map(rows.map((r) => [r.sku, r]))
     const columns: XlsxColumn[] = [
       { header: 'SKU', width: 16 }, { header: 'Marca', width: 14 }, { header: 'Descripción', width: 40 },
-      { header: 'Estado', width: 14 }, { header: 'Alerta', width: 12 },
+      { header: 'Estado', width: 14 }, { header: 'Alerta', width: 12 }, { header: 'Salida liquidación', width: 18 }, { header: 'Meses para vender', format: 'dec' }, { header: 'Nuevo', width: 12 },
       { header: 'Pedido propuesto', format: 'int' }, { header: 'Pedido final', format: 'int' }, { header: 'Nota', width: 30 },
       { header: 'Precio compra', format: 'eur' }, { header: 'Valor pedido final', format: 'eur' },
       { header: 'Margen pedido final', format: 'eur' },
@@ -279,7 +311,11 @@ export class Engine {
       if (req.soloConPedido && final <= 0) continue
       const margenFinal = final * r.margenUnitario
       data.push([
-        r.sku, r.marca, r.descripcion, r.estado, r.alerta, r.pedido, final, req.notas[sku] ?? '',
+        r.sku, r.marca, r.descripcion, r.estado, r.alerta,
+        r.liquidacion === 'sin-demanda' ? 'Sin demanda' : r.liquidacion === 'lenta' ? 'Lenta' : r.liquidacion === 'con-salida' ? 'Con salida'
+          : r.liquidacion === 'parado' ? 'Activo sin ventas 12 meses' : '',
+        r.mesesParaVender,
+        r.nuevo === 'nuevo' ? `Sí (${r.mesesVendiendo} meses)` : r.nuevo === 'sin-ventas' ? 'Sin ventas aún' : '', r.pedido, final, req.notas[sku] ?? '',
         r.precioCompra, final * r.precioCompra, margenFinal,
         r.mesesCompra, r.demandaPrevista, r.demandaMensual, r.factorEstacional, r.fuenteEstacional, r.tendencia, r.patron,
         r.stock, r.pendienteRecibir, r.pendienteServir, r.disponibleTeorico, r.mesesStock, r.demanda12M,
@@ -288,7 +324,7 @@ export class Engine {
     }
     const sheets = [{ name: 'Pedido', columns, rows: data }]
     if (req.completo) {
-      const { clientes, zonas } = this.last
+      const { clientes, zonas } = this.vista(req.marcas ?? [])
       if (clientes) sheets.push(seguimientoSheet('Clientes', clientes, [
         { header: 'Código', width: 12 }, { header: 'Cliente', width: 36 }, { header: 'Zona', width: 18 },
       ], (r) => [r.cod, r.cliente, r.zona]))

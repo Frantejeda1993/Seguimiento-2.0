@@ -2,7 +2,7 @@
 import type { ColumnOverrides } from '../core/columns'
 import type { EncodedMonth } from '../core/historico'
 import type { Dashboard } from '../core/dashboard'
-import type { ComputeRequest, ComputeResult, Drivers, DriversRequest, ExportRequest, MappingProblem, ParsedFile } from './engine'
+import type { ComputeRequest, ComputeResult, Drivers, DriversRequest, ExportRequest, MappingProblem, ParsedFile, Vista } from './engine'
 import type { Request, Response } from './protocol'
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void }
@@ -54,6 +54,10 @@ export class EngineClient {
 
   dashboard(marcas: string[]): Promise<Dashboard> {
     return this.call('dashboard', { marcas }) as Promise<Dashboard>
+  }
+
+  vista(marcas: string[]): Promise<Vista> {
+    return this.call('vista', { marcas }) as Promise<Vista>
   }
 
   exportTop(marcas: string[]): Promise<Uint8Array> {

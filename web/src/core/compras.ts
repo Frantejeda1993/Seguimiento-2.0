@@ -60,6 +60,26 @@ export interface CompraRow {
   ventasAnio: [number, number, number]
   /** Serie mensual de unidades (últimos 12 meses cerrados) para gráficos. */
   serie12: number[]
+  /** Meses desde su primera venta propia (incluido ese mes); 0 si nunca ha vendido. */
+  mesesVendiendo: number
+  /**
+   * 'nuevo': empezó a venderse en los últimos 6 meses cerrados. 'sin-ventas': aún no ha
+   * vendido pero tiene compras en camino. null en el resto.
+   */
+  nuevo: 'nuevo' | 'sin-ventas' | null
+  /**
+   * Descatalogados u obsoletos (LIQUIDACION), según lo vendido en 12 meses: 'sin-demanda' (nada),
+   * 'lenta' (tardaría más de 12 meses en venderse) o 'con-salida' (12 o menos).
+   * Activos: 'parado' si tienen stock, no han vendido en 12 meses, no se están comprando ni
+   * tienen pedidos de clientes, y no son nuevos ni han entrado en los últimos 6 meses.
+   */
+  liquidacion: Liquidacion | null
+  /** Meses que tardaría en venderse el stock a liquidar al ritmo de los últimos 12 meses (null si no vende). */
+  mesesParaVender: number | null
+  /** Unidades a liquidar: el mayor entre el stock y el disponible teórico. */
+  unidadesLiquidar: number
+  /** Valor de lo que hay que liquidar: a precio de compra o, si no lo hay, al coste del inventario valorado. */
+  valorLiquidar: number
 }
 
 export interface ComprasResult {
@@ -198,6 +218,24 @@ export interface Referencia {
   factor?: number
 }
 
+/**
+ * 'sin-demanda', 'lenta' y 'con-salida': descatalogado u obsoleto con stock, según su salida.
+ * 'parado': artículo activo con stock y sin ventas en 12 meses (no cambia la alerta del cálculo).
+ */
+export type Liquidacion = 'sin-demanda' | 'lenta' | 'con-salida' | 'parado'
+/** Por encima de estos meses para vender el stock, la liquidación se considera lenta. */
+export const MESES_LIQUIDACION_LENTA = 12
+
+/** Clasifica un artículo a liquidar según cuánto tardaría en venderse su stock. */
+export function clasificarLiquidacion(unidades: number, vendido12M: number): { tipo: Liquidacion; meses: number | null } {
+  if (vendido12M <= 0) return { tipo: 'sin-demanda', meses: null }
+  const meses = unidades / (vendido12M / 12)
+  return { tipo: meses > MESES_LIQUIDACION_LENTA ? 'lenta' : 'con-salida', meses }
+}
+
+/** Un artículo es nuevo si empezó a venderse en los últimos 6 meses cerrados. */
+export const MESES_NUEVO = 6
+
 export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasResult {
   const H = opts.horizonMonths
   const todayP = periodOfDate(opts.today)
@@ -264,6 +302,15 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
     if (!row) matrix.set(v.articulo, (row = new Array<number>(matrixLen).fill(0)))
     row[v.p - minP] += v.unidades
   }
+  // Última recepción por artículo (para no proponer liquidar lo que acaba de entrar).
+  const ultimaRecepcion = new Map<string, Period>()
+  for (const r of ds.recepciones ?? []) {
+    const d = parseDate(r.fecha)
+    if (!d) continue
+    const p = periodOfDate(d)
+    if (p > (ultimaRecepcion.get(r.articulo) ?? -Infinity)) ultimaRecepcion.set(r.articulo, p)
+  }
+
   if (ds.recepciones && matrix.size) {
     for (const r of ds.recepciones) {
       const d = parseDate(r.fecha)
@@ -322,6 +369,8 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
     const marcaSku = marca.get(sku) ?? null
     const h = (marcaSku !== null ? opts.horizonByMarca?.[marcaSku] : undefined) ?? H
     const serie = serieOf(sku)
+    // Se mide con sus ventas propias (no con el historial heredado de otro artículo).
+    const mesesVendiendo = monthsSinceFirstSale(matrix.get(sku) ?? [])
     const perfil = perfiles.get(sku)
     let fc: Forecast = forecastSku(serie, cfgFor(h), perfil?.si ?? null)
     let referencia = ''
@@ -355,6 +404,16 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
           ? 'REVISAR'
           : ''
     const tendencia = tendenciaLabel(fc.tendenciaPct)
+    const unidadesLiquidar = Math.max(stock, disponibleTeorico)
+    const vendido12 = demanda12.get(sku) ?? 0
+    const entroHacePoco = (ultimaRecepcion.get(sku) ?? -Infinity) > cutoff - MESES_NUEVO
+    const parado = comprable && alerta === '' && stock > 0 && vendido12 <= 0 && pendienteRecibir <= 0 &&
+      pendienteServir <= 0 && !entroHacePoco && !(mesesVendiendo >= 1 && mesesVendiendo <= MESES_NUEVO)
+    const clase = alerta === 'LIQUIDACION' ? clasificarLiquidacion(unidadesLiquidar, vendido12)
+      : parado ? { tipo: 'parado' as const, meses: null } : null
+    const costeUnit = precioCompra > 0 ? precioCompra : stockUnidadesValor > 0 ? stockValor / stockUnidadesValor : 0
+    const uLiq = alerta === 'LIQUIDACION' ? unidadesLiquidar : parado ? stock : 0
+    const liquidar = { liquidacion: clase?.tipo ?? null, mesesParaVender: clase?.meses ?? null, unidadesLiquidar: uLiq, valorLiquidar: uLiq * costeUnit }
 
     // Margen del pedido: si no hay precio de venta, se deduce del coste y el margen.
     let pv = precioVentaMedio
@@ -407,6 +466,12 @@ export function calculateCompras(ds: Datasets, opts: ComprasOptions): ComprasRes
         ventasAnio.get(`${sku}\u0000${year}`) ?? 0,
       ],
       serie12: serie.slice(-12),
+      mesesVendiendo,
+      ...liquidar,
+      nuevo: !comprable || matrixLen <= MESES_NUEVO ? null
+        : mesesVendiendo >= 1 && mesesVendiendo <= MESES_NUEVO ? 'nuevo'
+          // Sin ventas y con compras en camino: un lanzamiento. Con stock pero sin compras es stock parado, no nuevo.
+          : mesesVendiendo === 0 && pendienteRecibir > 0 ? 'sin-ventas' : null,
     }
   })
 

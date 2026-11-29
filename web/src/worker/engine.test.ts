@@ -39,7 +39,13 @@ describe('Engine', () => {
     expect(r.ok).toBe(true)
     const a = r.compras.rows.find((x) => x.sku === 'A')!
     expect(a.pedido).toBe(15)
-    expect(r.compras.rows.find((x) => x.sku === 'B')!.alerta).toBe('LIQUIDACION')
+    const b = r.compras.rows.find((x) => x.sku === 'B')!
+    expect(b.alerta).toBe('LIQUIDACION')
+    // Vendió 50 uds en 12 meses y tiene 3: sale sola en menos de un mes.
+    expect([b.liquidacion, b.unidadesLiquidar, b.mesesParaVender]).toEqual(['con-salida', 3, 3 / (50 / 12)])
+    expect(r.compras.rows.find((x) => x.sku === 'A')!.liquidacion).toBeNull()
+    expect(r.dashboard.liquidar['con-salida']).toEqual({ n: 1, uds: 3, valor: 15 })
+    expect(b.valorLiquidar).toBe(15)
     expect(r.clientes?.rows.length).toBe(2)
     expect(r.zonas?.rows.map((z) => z.zona).sort()).toEqual(['ZONA 1', 'ZONA 2'])
 
@@ -63,6 +69,35 @@ describe('Engine', () => {
     const z = unzipSync(engine.exportTop([]))
     expect(strFromU8(z['xl/workbook.xml'])).toMatch(/Top unidades[\s\S]*Top importe/)
     expect(readXlsx(engine.exportTop(['MARCA2'])).rows.map((r) => r['SKU'])).toEqual(['B'])
+  })
+
+  it('vista filtrada por marca: clientes, zonas y dashboard solo con esas ventas', () => {
+    const v = engine.vista(['MARCA2'])
+    expect(v.clientes?.rows.map((r) => r.cod)).toEqual(['2'])
+    expect(v.zonas?.rows.map((r) => r.zona)).toEqual(['ZONA 2'])
+    expect(v.dashboard.mes.actual.importe).toBe(50)
+    expect(engine.vista([]).clientes?.rows).toHaveLength(2)
+    expect(engine.drivers({ tipo: 'cliente', ids: ['1'], marcas: ['MARCA2'] }).up).toEqual([])
+  })
+
+  it('marca como nuevos los que empezaron a vender hace 6 meses o menos', () => {
+    const e = new Engine()
+    const filas: unknown[][] = []
+    for (let m = 1; m <= 10; m++) filas.push(['A', 'MARCA1', 'Viejo', 10, 'C1', 1, 2026, m, 200, 10, 30, 'ZONA 1'])
+    for (let m = 8; m <= 10; m++) filas.push(['N', 'MARCA1', 'Nuevo', 10, 'C1', 1, 2026, m, 100, 5, 30, 'ZONA 1'])
+    e.parse([
+      { name: 'v.xlsx', data: xlsx(ventasCols, filas) },
+      { name: 's.xlsx', data: xlsx(stockCols, [['A', null, 5, 0, 0, 0, 0, 0], ['N', null, 2, 0, 0, 0, 0, 0], ['S', null, 0, 0, 0, 4, 0, 0], ['P', null, 9, 0, 0, 0, 0, 0]]) },
+    ])
+    const r = e.compute({ assignment: { ventas: 'v.xlsx', stock: 's.xlsx' }, horizonMonths: 2, horizonByMarca: {}, today: '2026-11-28', overrides: {}, extraMarginAliases: [] }) as ComputeResult
+    const by = Object.fromEntries(r.compras.rows.map((x) => [x.sku, x]))
+    // S: sin ventas y con compra en camino (lanzamiento); P: stock sin ventas ni compras (stock parado).
+    expect([by.A.nuevo, by.N.nuevo, by.S.nuevo, by.P.nuevo]).toEqual([null, 'nuevo', 'sin-ventas', null])
+    // P no está descatalogado pero no vende: se propone liquidar como "activo sin ventas", sin cambiar su alerta.
+    expect([by.P.liquidacion, by.P.alerta, by.P.unidadesLiquidar]).toEqual(['parado', '', 9])
+    expect([by.A.liquidacion, by.N.liquidacion, by.S.liquidacion]).toEqual([null, null, null])
+    expect(r.dashboard.liquidar.parado.n).toBe(1)
+    expect(by.N.mesesVendiendo).toBe(3)
   })
 
   it('dashboard y artículos que suben o bajan por cliente', () => {

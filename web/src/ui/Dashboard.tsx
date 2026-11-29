@@ -2,23 +2,20 @@
  * Dashboard: ventas, stock y pedido con una única fecha de corte (el último mes cerrado
  * de los datos). Cada indicador dice exactamente qué periodo compara.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { CompraRow } from '../core/compras'
 import { variacion, type Dashboard as DashboardData, type TopSku } from '../core/dashboard'
 import type { EngineClient } from '../worker/client'
 import { Delta, Kpi, PairedBars, RankBars } from './charts'
 import { fmtEur0, fmtInt, fmtPeriod } from './format'
-import { MarcaFilter } from './MarcaFilter'
 import type { Edits } from './Pedidos'
 
 const corto = (p: number) => `${fmtPeriod(p).slice(0, 3)} ${String(Math.floor(p / 12)).slice(2)}`
 const compacto = new Intl.NumberFormat('es-ES', { notation: 'compact', maximumFractionDigits: 1 })
 
-export function Dashboard({ client, base, marcas, rows, edits }: {
-  client: EngineClient; base: DashboardData; marcas: string[]; rows: CompraRow[]; edits: Edits
+export function Dashboard({ client, data, sel, rows, edits }: {
+  client: EngineClient; data: DashboardData; sel: string[]; rows: CompraRow[]; edits: Edits
 }) {
-  const [sel, setSel] = useState<string[]>([])
-  const [data, setData] = useState(base)
   const [medida, setMedida] = useState<'importe' | 'unidades'>('importe')
   const [error, setError] = useState<string | null>(null)
   const [exportando, setExportando] = useState(false)
@@ -29,7 +26,7 @@ export function Dashboard({ client, base, marcas, rows, edits }: {
       const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
       const a = document.createElement('a')
       a.href = url
-      a.download = `top20_${fmtPeriod(base.cutoff).replace(' ', '_')}.xlsx`
+      a.download = `top20_${fmtPeriod(data.cutoff).replace(' ', '_')}.xlsx`
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (e) {
@@ -39,15 +36,6 @@ export function Dashboard({ client, base, marcas, rows, edits }: {
     }
   }
 
-  useEffect(() => {
-    if (!sel.length) {
-      setData(base)
-      return
-    }
-    let vivo = true
-    client.dashboard(sel).then((d) => vivo && setData(d)).catch((e: Error) => setError(e.message))
-    return () => { vivo = false }
-  }, [client, base, sel])
 
   const pedido = useMemo(() => {
     const set = new Set(sel)
@@ -85,7 +73,7 @@ export function Dashboard({ client, base, marcas, rows, edits }: {
   return (
     <section className="dashboard">
       <div className="toolbar">
-        <MarcaFilter marcas={marcas} value={sel} onChange={setSel} />
+        {sel.length > 0 && <span className="chip chip-filtro">{sel.length === 1 ? sel[0] : `${sel.length} marcas`}</span>}
         <span className="muted small">
           Fecha de corte: último mes cerrado, <b>{fmtPeriod(c)}</b>. Las comparaciones son siempre entre periodos iguales.
         </span>
@@ -152,6 +140,17 @@ export function Dashboard({ client, base, marcas, rows, edits }: {
               <li><span className="status serious">● Bajo</span> de 1 a 2 meses <b>{fmtInt(d.cobertura.bajo)}</b></li>
               <li><span className="status good">● Normal</span> de 2 a 4 meses <b>{fmtInt(d.cobertura.normal)}</b></li>
               <li><span className="status high">● Alto</span> 4 meses o más <b>{fmtInt(d.cobertura.alto)}</b></li>
+            </ul>
+          </div>
+          <div className="card">
+            <h4>Stock a liquidar</h4>
+            <p className="muted small">Según lo vendido en los últimos 12 meses. Valorado a coste (precio de compra o inventario valorado).</p>
+            <p className="muted small">Descatalogados u obsoletos:</p>
+            <ul className="status-list liq-list">
+              <li><span className="status critical">● Sin demanda</span> nada en 12 meses <b>{fmtInt(d.liquidar['sin-demanda'].n)} · {fmtEur0(d.liquidar['sin-demanda'].valor)}</b></li>
+              <li><span className="status serious">● Lenta</span> más de 12 meses <b>{fmtInt(d.liquidar.lenta.n)} · {fmtEur0(d.liquidar.lenta.valor)}</b></li>
+              <li><span className="status good">● Con salida</span> 12 meses o menos <b>{fmtInt(d.liquidar['con-salida'].n)} · {fmtEur0(d.liquidar['con-salida'].valor)}</b></li>
+              <li><span className="status high">● Activo sin ventas</span> no descatalogado <b>{fmtInt(d.liquidar.parado.n)} · {fmtEur0(d.liquidar.parado.valor)}</b></li>
             </ul>
           </div>
           <div className="card">
