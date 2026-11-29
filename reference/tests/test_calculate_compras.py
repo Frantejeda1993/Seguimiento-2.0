@@ -114,3 +114,21 @@ def test_cobertura_desde_hoy():
     assert im._cobertura(pd.Period('2026-09', 'M'))['horizon_offset'] == 1
     im.prorratear_mes_en_curso = False
     assert im._cobertura(pd.Period('2026-10', 'M')) == {}
+
+
+def test_descripcion_y_marca_de_respaldo_para_articulos_sin_ventas():
+    # SOLO_STOCK no tiene ventas: descripción del stock; SOLO_INV: del inventario, con su marca.
+    v = _ventas({'A': [0.3] * 10})
+    stock = _stock([{'Artículo': 'A'}, {'Artículo': 'SOLO_STOCK', 'Stock': 3, 'Descripción': 'Desde stock'},
+                    {'Artículo': 'SOLO_INV', 'Stock': 2, 'Descripción': ''}])
+    im = InventoryManager(2, today=TODAY)
+    im.ventas_df, im.stock_df = v, stock
+    im.stock_value_df = pd.DataFrame([
+        {'Código Artículo': 'SOLO_INV', 'Descripción Artículo': 'Desde inventario', 'Clave 1': 'MARCA INV', 'Unidades': 2, 'Importe': 10},
+        {'Código Artículo': 'A', 'Descripción Artículo': 'No pisa la de ventas', 'Clave 1': 'OTRA', 'Unidades': 1, 'Importe': 1},
+    ])
+    c = im.calculate_compras().set_index('SKU')
+    assert c.loc['SOLO_STOCK', 'Descripción'] == 'Desde stock'
+    assert c.loc['SOLO_INV', 'Descripción'] == 'Desde inventario'
+    assert c.loc['SOLO_INV', 'Marca'] == 'MARCA INV'
+    assert (c.loc['A', 'Descripción'], c.loc['A', 'Marca']) == ('A', 'MARCA')
