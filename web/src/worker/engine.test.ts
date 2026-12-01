@@ -16,14 +16,14 @@ function xlsx(columns: string[], rows: unknown[][]): ArrayBuffer {
 
 const ventas: unknown[][] = []
 for (let m = 1; m <= 10; m++) {
-  ventas.push(['A', 'MARCA1', 'Artículo A', 10, 'Cliente 1', 1, 2026, m, 200, 10, 30, 'ZONA 1'])
-  ventas.push(['B', 'MARCA2', 'Artículo B', 5, 'Cliente 2', 2, 2026, m, 50, 5, 20, 'ZONA 2'])
+  ventas.push(['A', 'MARCA1', 'Artículo A', 10, 'Cliente 1', 1, 2026, m, 200, 10, 30, 'ZONA 1', 'REP A'])
+  ventas.push(['B', 'MARCA2', 'Artículo B', 5, 'Cliente 2', 2, 2026, m, 50, 5, 20, 'ZONA 2', 'REP B'])
 }
 
 describe('Engine', () => {
   const engine = new Engine()
   const parsed = engine.parse([
-    { name: 'ventas.xlsx', data: xlsx(ventasCols, ventas) },
+    { name: 'ventas.xlsx', data: xlsx([...ventasCols, 'Representante Comisión'], ventas) },
     { name: 'stock.xlsx', data: xlsx(stockCols, [['A', null, 5, 0, 0, 0, 0, 0], ['B', 'D - DESCATALOGADO', 3, 0, 0, 0, 0, 0]]) },
   ])
 
@@ -58,11 +58,11 @@ describe('Engine', () => {
     expect(row['Margen pedido final']).toBeCloseTo(72)
   })
 
-  it('exportación completa: pedido, clientes y zonas', () => {
+  it('exportación completa: pedido, clientes, zonas y representantes', () => {
     const bytes = engine.exportPedido({ skus: ['A', 'B'], pedidoFinal: {}, notas: {}, soloConPedido: false, completo: true })
     const files = Object.keys(unzipSync(bytes))
-    expect(files.filter((f) => /^xl\/worksheets\/sheet\d+\.xml$/.test(f))).toHaveLength(3)
-    expect(strFromU8(unzipSync(bytes)['xl/workbook.xml'])).toMatch(/Pedido[\s\S]*Clientes[\s\S]*Zonas/)
+    expect(files.filter((f) => /^xl\/worksheets\/sheet\d+\.xml$/.test(f))).toHaveLength(4)
+    expect(strFromU8(unzipSync(bytes)['xl/workbook.xml'])).toMatch(/Pedido[\s\S]*Clientes[\s\S]*Zonas[\s\S]*Representantes/)
   })
 
   it('top 20 en Excel con dos hojas', () => {
@@ -74,7 +74,9 @@ describe('Engine', () => {
   it('vista filtrada por marca: clientes, zonas y dashboard solo con esas ventas', () => {
     const v = engine.vista(['MARCA2'])
     expect(v.clientes?.rows.map((r) => r.cod)).toEqual(['2'])
-    expect(v.zonas?.rows.map((r) => r.zona)).toEqual(['ZONA 2'])
+    expect(v.zonas?.rows.map((r) => [r.zona, r.representantes])).toEqual([['ZONA 2', ['REP B']]])
+    expect(v.representantes?.rows.map((r) => [r.representante, r.zonas])).toEqual([['REP B', ['ZONA 2']]])
+    expect(engine.drivers({ tipo: 'representante', ids: ['REP A'], marcas: [] }).up.map((d) => d.articulo)).toEqual(['A'])
     expect(v.dashboard.mes.actual.importe).toBe(50)
     expect(engine.vista([]).clientes?.rows).toHaveLength(2)
     expect(engine.drivers({ tipo: 'cliente', ids: ['1'], marcas: ['MARCA2'] }).up).toEqual([])

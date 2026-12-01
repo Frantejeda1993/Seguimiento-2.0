@@ -58,6 +58,9 @@ describe('planUpload', () => {
       ['2026-07', 'nuevo', true], ['2026-08', 'igual', true], ['2026-08', 'conflicto', false],
       ['2026-10', 'reemplazar', true], ['2026-10', 'parcial', false], ['2026-11', 'nuevo', true],
     ])
+    // Mismas cifras: el cambio está en otras columnas (p. ej. una columna nueva).
+    expect(plan[2].motivo).toMatch(/Representante Comisión/)
+    expect(planUpload(index, [{ ...base('2026-08', 'otro'), importe: 90 }], TODAY_P)[0].motivo).toMatch(/revisar/)
   })
 
   it('retención de 36 meses', () => {

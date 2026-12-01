@@ -295,3 +295,61 @@ def zona_sku_drivers(ventas: pd.DataFrame, zonas_sel: list, as_of, top: int = 10
     d = a.sub(b, fill_value=0).rename(columns={'Importe Neto': 'Delta Importe Neto', 'Unidades Venta': 'Delta Unidades'})
     return d.nlargest(top, 'Delta Importe Neto').reset_index(), d.nsmallest(top, 'Delta Importe Neto').reset_index()
 
+
+
+REP_COMISION_ALIASES = ['Representante Comisión', 'Representante Comision', 'Representante_Comision',
+                        'Representante de Comisión', 'Representante de Comision']
+SIN_REPRESENTANTE = 'Sin Representante'
+
+
+def _key(name) -> str:
+    s = re.sub(r'\s+', ' ', str(name)).strip().casefold()
+    return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+
+
+def get_rep_comision_column(df: pd.DataFrame) -> str | None:
+    """Detecta la columna «Representante Comisión» (opcional) en las ventas."""
+    if df is None or df.empty:
+        return None
+    by_key = {_key(c): c for c in df.columns}
+    for alias in REP_COMISION_ALIASES:
+        if _key(alias) in by_key:
+            return by_key[_key(alias)]
+    return None
+
+
+def _clean(series: pd.Series, empty: str) -> pd.Series:
+    s = series.fillna(empty).astype(str).str.strip()
+    return s.replace({'': empty, 'nan': empty, 'None': empty})
+
+
+def build_representantes_table(ventas: pd.DataFrame, as_of) -> pd.DataFrame:
+    """Igual que `build_zonas_table`, pero agrupando por «Representante Comisión»."""
+    rep_col = get_rep_comision_column(ventas)
+    if rep_col is None:
+        return pd.DataFrame()
+    v = ventas.drop(columns=[c for c in ventas.columns if c != rep_col and get_zona_column(ventas[[c]]) == c])
+    v = v.assign(Zona=_clean(ventas[rep_col], SIN_REPRESENTANTE)).drop(columns=[rep_col])
+    t = build_zonas_table(v, as_of)
+    return t.rename(columns={'Zona': 'Representante'}) if not t.empty else t
+
+
+def relacionados(ventas: pd.DataFrame, de: str, a: str) -> dict[str, list[str]]:
+    """Para cada valor de `de` ('zona' o 'representante'), los de `a` con ventas en él,
+    de mayor a menor importe (empate: por nombre). La lista no incluye «Sin Zona» ni «Sin Representante»."""
+    zona_col = get_zona_column(ventas)
+    rep_col = get_rep_comision_column(ventas)
+    if ventas is None or ventas.empty or zona_col is None or rep_col is None:
+        return {}
+    v = pd.DataFrame({
+        'zona': _clean(ventas[zona_col], 'Sin Zona'),
+        'representante': _clean(ventas[rep_col], SIN_REPRESENTANTE),
+        'importe': ventas['Importe Neto'],
+    })
+    v = v[~v[a].isin(['Sin Zona', SIN_REPRESENTANTE])]
+    out: dict[str, list[str]] = {}
+    for key, g in v.groupby(de):
+        tot = g.groupby(a)['importe'].sum().reset_index()
+        tot = tot.sort_values(['importe', a], ascending=[False, True])
+        out[key] = tot[a].tolist()
+    return out

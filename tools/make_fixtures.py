@@ -98,6 +98,8 @@ def main() -> None:
     cli_map = _mapper(v['Cliente'], 'C', 4, rng)
     marca_map = _mapper(pd.concat([v['Clave 1'], i['Clave 1']]), 'MARCA', 2, rng)
     zona_map = _mapper(v['Representante del cliente'], 'ZONA', 2, rng)
+    rep_col = 'Representante Comisión' if 'Representante Comisión' in v.columns else None
+    rep_map = _mapper(v[rep_col], 'REP', 2, rng) if rep_col else {}
     alm_map = _mapper(i['Almacén'], 'ALM', 2, rng)
     factor = {sku: float(rng.uniform(0.6, 1.4)) for sku in chosen}
 
@@ -107,6 +109,8 @@ def main() -> None:
     v['Nombre Cliente'] = 'Cliente ' + v['Cliente'].str[1:]
     v['Clave 1'] = v['Clave 1'].map(marca_map)
     v['Representante del cliente'] = v['Representante del cliente'].map(zona_map)
+    if rep_col:
+        v[rep_col] = v[rep_col].map(rep_map)
     for col in ('Precio Coste', 'Precio Medio Venta', 'Importe Neto'):
         v[col] = (v[col] * f).round(4)
     v['Descripción Artículo'] = 'Artículo ' + v['Artículo'].map(sku_map).str[3:]

@@ -3,11 +3,11 @@
  * Sin DOM: se ejecuta dentro del Web Worker (`engine.worker.ts`) y en tests.
  */
 import {
-  buildClientesTable, buildZonasTable, cleanZona, MESES, skuDrivers, type ClienteRow, type SeguimientoResult, type SeguimientoRow,
-  type SkuDriver, type ZonaRow,
+  buildClientesTable, buildRepresentantesTable, buildZonasTable, cleanRep, cleanZona, MESES, skuDrivers, type ClienteRow,
+  type RepresentanteRow, type SeguimientoResult, type SeguimientoRow, type SkuDriver, type ZonaRow,
 } from '../core/clientes'
 import { buildDashboard, type Dashboard } from '../core/dashboard'
-import { buildDatasets, ColumnMappingError, type ColumnIssue, type ColumnOverrides, type Datasets, type RawRow } from '../core/columns'
+import { buildDatasets, ColumnMappingError, type ColumnIssue, type ColumnOverrides, type Datasets, type RawRow, type Venta } from '../core/columns'
 import { calculateCompras, type ComprasResult, type Referencia } from '../core/compras'
 import type { SeasonalMode } from '../core/forecast'
 import { parseCsv } from '../core/csv'
@@ -46,6 +46,8 @@ export interface ComputeResult {
   compras: ComprasResult
   clientes: SeguimientoResult<ClienteRow> | null
   zonas: SeguimientoResult<ZonaRow> | null
+  /** Por «Representante Comisión»; null si las ventas no traen esa columna. */
+  representantes: SeguimientoResult<RepresentanteRow> | null
   /** Dashboard sin filtro de marca (con filtro: `Engine.dashboard`). */
   dashboard: Dashboard
   marcas: string[]
@@ -66,14 +68,14 @@ export interface ExportRequest {
   pedidoFinal: Record<string, number>
   notas: Record<string, string>
   soloConPedido: boolean
-  /** Añade las hojas de Clientes y Zonas. */
+  /** Añade las hojas de Clientes, Zonas y Representantes. */
   completo?: boolean
   /** Filtro de marca para las hojas de Clientes y Zonas (vacío = todas). */
   marcas?: string[]
 }
 
 export interface DriversRequest {
-  tipo: 'cliente' | 'zona'
+  tipo: 'cliente' | 'zona' | 'representante'
   ids: string[]
   /** Solo ventas de estas marcas (vacío = todas). */
   marcas?: string[]
@@ -84,6 +86,7 @@ export interface Vista {
   dashboard: Dashboard
   clientes: SeguimientoResult<ClienteRow> | null
   zonas: SeguimientoResult<ZonaRow> | null
+  representantes: SeguimientoResult<RepresentanteRow> | null
 }
 
 export interface Drivers {
@@ -225,6 +228,7 @@ export class Engine {
       dashboard: buildDashboard(ds.ventas, compras.rows, compras.cutoff),
       clientes: buildClientesTable(ds.ventas, today),
       zonas: buildZonasTable(ds.ventas, today),
+      representantes: buildRepresentantesTable(ds.ventas, today),
       marcas,
       ms: Math.round(performance.now() - t),
       fuente: this.fuente,
@@ -249,13 +253,17 @@ export class Engine {
   /** Dashboard, clientes y zonas calculados solo con las ventas de esas marcas. */
   vista(marcas: string[]): Vista {
     if (!this.last || !this.datasets) throw new Error('Primero hay que calcular')
-    if (!marcas.length) return { marcas, dashboard: this.last.dashboard, clientes: this.last.clientes, zonas: this.last.zonas }
+    if (!marcas.length) {
+      const { dashboard, clientes, zonas, representantes } = this.last
+      return { marcas, dashboard, clientes, zonas, representantes }
+    }
     const ventas = this.ventasDe(marcas)
     return {
       marcas,
       dashboard: this.dashboard(marcas),
       clientes: buildClientesTable(ventas, this.lastToday),
       zonas: buildZonasTable(ventas, this.lastToday),
+      representantes: buildRepresentantesTable(ventas, this.lastToday),
     }
   }
 
@@ -273,11 +281,12 @@ export class Engine {
     ])
   }
 
-  /** Artículos que más suben y bajan en el año de los clientes o zonas elegidos. */
+  /** Artículos que más suben y bajan en el año de los clientes, zonas o representantes elegidos. */
   drivers(req: DriversRequest): Drivers {
     if (!this.last || !this.datasets) throw new Error('Primero hay que calcular')
     const ids = new Set(req.ids)
-    const ventas = this.ventasDe(req.marcas ?? []).filter((v) => ids.has(req.tipo === 'cliente' ? v.cliente : cleanZona(v.zona)))
+    const keyOf = (v: Venta) => (req.tipo === 'cliente' ? v.cliente : req.tipo === 'zona' ? cleanZona(v.zona) : cleanRep(v.repComision))
+    const ventas = this.ventasDe(req.marcas ?? []).filter((v) => ids.has(keyOf(v)))
     const desc = new Map(this.last.compras.rows.map((r) => [r.sku, r.descripcion]))
     const { up, down } = skuDrivers(ventas, this.lastToday, 10)
     const conDesc = (d: SkuDriver) => ({ ...d, descripcion: desc.get(d.articulo) ?? null })
@@ -324,14 +333,18 @@ export class Engine {
     }
     const sheets = [{ name: 'Pedido', columns, rows: data }]
     if (req.completo) {
-      const { clientes, zonas } = this.vista(req.marcas ?? [])
+      const { clientes, zonas, representantes } = this.vista(req.marcas ?? [])
       if (clientes) sheets.push(seguimientoSheet('Clientes', clientes, [
         { header: 'Código', width: 12 }, { header: 'Cliente', width: 36 }, { header: 'Zona', width: 18 },
       ], (r) => [r.cod, r.cliente, r.zona]))
       if (zonas) sheets.push(seguimientoSheet('Zonas', zonas, [
-        { header: 'Zona', width: 22 }, { header: 'Clientes', format: 'int' }, { header: 'Clientes activos', format: 'int' },
-        { header: 'Venta media por cliente', format: 'eur' },
-      ], (r) => [r.zona, r.clientesTotales, r.clientesActivos, r.ventaMediaCliente]))
+        { header: 'Zona', width: 22 }, { header: 'Representantes', width: 36 }, { header: 'Clientes', format: 'int' },
+        { header: 'Clientes activos', format: 'int' }, { header: 'Venta media por cliente', format: 'eur' },
+      ], (r) => [r.zona, r.representantes.join(', '), r.clientesTotales, r.clientesActivos, r.ventaMediaCliente]))
+      if (representantes) sheets.push(seguimientoSheet('Representantes', representantes, [
+        { header: 'Representante', width: 26 }, { header: 'Zonas', width: 36 }, { header: 'Clientes', format: 'int' },
+        { header: 'Clientes activos', format: 'int' }, { header: 'Venta media por cliente', format: 'eur' },
+      ], (r) => [r.representante, r.zonas.join(', '), r.clientesTotales, r.clientesActivos, r.ventaMediaCliente]))
     }
     return writeXlsx(sheets)
   }

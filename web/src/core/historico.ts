@@ -7,7 +7,7 @@
  */
 import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate'
 import {
-  ColumnMappingError, detectZonaColumn, FECHA_ALIASES, findColumn, headerMap, MARGIN_COLUMN_ALIASES, REQUIRED_VENTAS_COLUMNS,
+  ColumnMappingError, detectZonaColumn, REP_COMISION_ALIASES, FECHA_ALIASES, findColumn, headerMap, MARGIN_COLUMN_ALIASES, REQUIRED_VENTAS_COLUMNS,
   resolveColumns, type RawRow,
 } from './columns'
 import { toNumber0 } from './num'
@@ -18,7 +18,7 @@ export const CANON = {
   articulo: 'Artículo', marca: 'Clave 1', descripcion: 'Descripción Artículo', precioCoste: 'Precio Coste',
   nombreCliente: 'Nombre Cliente', cliente: 'Cliente', anio: 'Año Factura', mes: 'Mes Factura',
   importe: 'Importe Neto', unidades: 'Unidades Venta', margen: MARGIN_COLUMN_ALIASES[0],
-  zona: 'Representante del cliente', fecha: 'Fecha Factura',
+  zona: 'Representante del cliente', fecha: 'Fecha Factura', repComision: REP_COMISION_ALIASES[0],
 } as const
 
 const LOGICAL_TO_CANON: Record<string, string> = {
@@ -47,6 +47,8 @@ export function canonicalizeVentas(
   if (zona) pairs.push([CANON.zona, hm.original(zona)])
   const fecha = findColumn(hm.headers, FECHA_ALIASES)
   if (fecha) pairs.push([CANON.fecha, hm.original(fecha)])
+  const rep = findColumn(hm.headers, REP_COMISION_ALIASES)
+  if (rep) pairs.push([CANON.repComision, hm.original(rep)])
   return rows.map((r) => {
     const o: RawRow = {}
     for (const [canon, orig] of pairs) o[canon] = r[orig] ?? null
@@ -185,7 +187,13 @@ export function planUpload(index: Record<string, MonthSummary>, months: MonthSum
     if (m.mes >= autoDesde) {
       return { mes: m.mes, accion: 'reemplazar', automatico: true, antes, despues: m, motivo: 'Mes en curso o anterior: se actualiza' }
     }
-    return { mes: m.mes, accion: 'conflicto', automatico: false, antes, despues: m, motivo: 'Mes cerrado con cambios: revisar antes de reemplazar' }
+    const mismasCifras = antes.filas === m.filas && antes.importe === m.importe && antes.unidades === m.unidades
+    return {
+      mes: m.mes, accion: 'conflicto', automatico: false, antes, despues: m,
+      motivo: mismasCifras
+        ? 'Mismas filas, importe y unidades: cambian otras columnas (p. ej. el fichero trae «Representante Comisión»). Reemplazar para guardarlas'
+        : 'Mes cerrado con cambios: revisar antes de reemplazar',
+    }
   })
 }
 

@@ -6,7 +6,7 @@ import { period } from './periods'
 
 const v = (anio: number, mes: number, importe: number, extra: Partial<Venta> = {}): Venta => ({
   articulo: 'A', marca: 'M1', descripcion: 'Artículo A', precioCoste: 1, nombreCliente: 'C', cliente: '1',
-  anio, mes, importe, unidades: importe / 10, margenRaw: 30, zona: null, dia: null, ...extra,
+  anio, mes, importe, unidades: importe / 10, margenRaw: 30, zona: null, repComision: null, dia: null, ...extra,
 })
 const row = (extra: Partial<CompraRow>): CompraRow => ({
   sku: 'A', marca: 'M1', stock: 0, pendienteRecibir: 0, pendienteServir: 0, precioCompra: 0, precioVentaMedio: 0,

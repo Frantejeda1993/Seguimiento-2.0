@@ -1,6 +1,6 @@
 {
   "0": "InventoryManager",
-  "1": "inventory_manager.py",
+  "1": "datetime",
   "2": "2. Hallazgos de lógica (corregir antes de portar)",
   "3": "pandas",
   "4": "clientes.ts",
@@ -15,13 +15,16 @@
   "13": "tsconfig.json",
   "14": "App.tsx",
   "15": "CLAUDE.md",
-  "16": "test_calculate_compras.py",
+  "16": "save_upload_snapshot",
   "17": "Configurar Firebase para Seguimiento 2.0",
   "18": "Pedidos.tsx",
   "19": "pages.yml",
+  "20": "_calculate_total_stock_value",
+  "21": "load_sample_data",
   "22": "test_forecasting.py",
   "23": "xlsx.ts",
   "24": "columns.ts",
+  "25": "Exception",
   "29": "seed-emulator.mjs",
-  "33": ".calculate_compras"
+  "33": "Series"
 }

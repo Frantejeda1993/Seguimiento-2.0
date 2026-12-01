@@ -11,18 +11,20 @@ import { mesesCaducados, planUpload, type EncodedMonth, type PlanItem } from './
 import { periodOfDate } from './core/periods'
 import {
   deleteMonths, downloadFile, isAuthorized, loadIndex, loadMonths, loadUltimaSubida, onUser, removeFromUltimaSubida,
-  onAjustes, saveMonths, saveUltimaSubida, setModoTemporada, setReferencia, sha256, signOut,
+  onAjustes, onFamilias, saveMonths, saveUltimaSubida, setFamilias, setModoTemporada, setReferencia, sha256, signOut,
   type AccessCheck, type Ajustes, type IndexEntry, type SavedFile,
 } from './firebase/service'
 import { Dashboard } from './ui/Dashboard'
 import { MarcaFilter } from './ui/MarcaFilter'
+import { FamiliaFilter } from './ui/FamiliaFilter'
+import { marcasFiltro, type Familia } from './core/familias'
 import { Historico } from './ui/Historico'
 import { Seguimiento } from './ui/Seguimiento'
 import { Login, NotAuthorized } from './ui/Login'
 import { Icon, type IconName } from './ui/Icon'
 import { useTheme } from './ui/theme'
 
-type Tab = 'carga' | 'pedido' | 'dashboard' | 'clientes' | 'zonas'
+type Tab = 'carga' | 'pedido' | 'dashboard' | 'clientes' | 'zonas' | 'representantes'
 
 const TABS: { id: Tab; label: string; corto: string; icon: IconName }[] = [
   { id: 'carga', label: 'Carga de datos', corto: 'Carga', icon: 'upload' },
@@ -30,7 +32,14 @@ const TABS: { id: Tab; label: string; corto: string; icon: IconName }[] = [
   { id: 'dashboard', label: 'Dashboard', corto: 'Panel', icon: 'dashboard' },
   { id: 'clientes', label: 'Clientes', corto: 'Clientes', icon: 'users' },
   { id: 'zonas', label: 'Zonas', corto: 'Zonas', icon: 'mapPin' },
+  { id: 'representantes', label: 'Representantes', corto: 'Repres.', icon: 'briefcase' },
 ]
+
+const SIN_DATOS: Record<'clientes' | 'zonas' | 'representantes', string> = {
+  clientes: 'Las ventas cargadas no traen clientes.',
+  zonas: 'Las ventas cargadas no traen zonas (columna «Representante del cliente»).',
+  representantes: 'Las ventas cargadas no traen la columna «Representante Comisión».',
+}
 
 /** Estado que se recuerda entre sesiones en este navegador. */
 function useStored<T>(key: string, initial: T): [T, (v: T | ((p: T) => T)) => void] {
@@ -101,6 +110,11 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
   const [seasonal, setSeasonal] = useStored('ajusteTemporada', true)
   // Filtro de marca común a toda la app (se recuerda entre sesiones).
   const [marcasSel, setMarcasSel] = useStored<string[]>('marcas', [])
+  const [familiasSel, setFamiliasSel] = useStored<Familia[]>('familias', [])
+  // Familia de cada marca, compartida y en tiempo real.
+  // null hasta la primera lectura: mientras, no se aplica el filtro de familia (si no, se vería todo vacío).
+  const [familias, setFamiliasMarca] = useState<Record<string, Familia> | null>(null)
+  useEffect(() => onFamilias(setFamiliasMarca, (e) => setError(`No se pudieron leer las familias de marca: ${e.message}`)), [])
   // Ajustes por artículo compartidos (temporada y referencia), en tiempo real.
   const [ajustes, setAjustes] = useState<Ajustes>({ temporada: {}, referencias: {} })
   useEffect(() => onAjustes(setAjustes, (e) => setError(`No se pudieron leer los ajustes por artículo: ${e.message}`)), [])
@@ -285,9 +299,17 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
     setEdits((e) => ({ ...e, notas: { ...e.notas, [sku]: nota } }))
   }, [setEdits])
 
-  // Solo cuentan las marcas que existen en los datos cargados.
-  const marcasVigentes = useMemo(
-    () => (result ? marcasSel.filter((m) => result.marcas.includes(m)) : []), [result, marcasSel])
+  // Filtro combinado de familias y marcas; solo cuentan las marcas que existen en los datos cargados.
+  const filtro = useMemo(
+    () => marcasFiltro(result?.marcas ?? [], marcasSel, familias ? familiasSel : [], familias ?? {}),
+    [result, marcasSel, familiasSel, familias])
+  // Misma lista → mismo array: un cambio de familia que no afecta al filtro no recalcula la vista.
+  const filtroKey = filtro.filtro.join('')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const marcasVigentes = useMemo(() => filtro.filtro, [filtroKey])
+  const etiquetaFiltro = filtro.marcasSel.length
+    ? (filtro.marcasSel.length === 1 ? filtro.marcasSel[0] : `${filtro.marcasSel.length} marcas`)
+    : familiasSel.join(', ')
   const [vista, setVista] = useState<Vista | null>(null)
   useEffect(() => {
     if (!result) return
@@ -395,7 +417,15 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
           <button type="button" className="icon" onClick={onSignOut} aria-label="Salir"><Icon name="logOut" size={18} /></button>
         </div>
         <div className="context">
-          {result && <MarcaFilter marcas={result.marcas} value={marcasVigentes} onChange={setMarcasSel} />}
+          {result && (
+            <FamiliaFilter marcas={result.marcas} familias={familias ?? {}} value={familiasSel} onChange={setFamiliasSel}
+              onAsignar={(m, f) => void setFamilias({ [m]: f }, email).catch((e: Error) => setError(`No se pudo guardar la familia: ${e.message}`))} />
+          )}
+          {result && (
+            <MarcaFilter marcas={filtro.marcasDeFamilia} value={filtro.marcasSel}
+              // Las marcas elegidas fuera de la familia visible se conservan para cuando se quite el filtro.
+              onChange={(v) => setMarcasSel((prev) => [...prev.filter((m) => !filtro.marcasDeFamilia.includes(m)), ...v])} />
+          )}
           <label title="Fecha de cálculo: la previsión usa los meses cerrados anteriores a esta fecha">
             Fecha
             <input type="date" value={today} onChange={(e) => e.target.value && setToday(e.target.value)} />
@@ -463,12 +493,12 @@ function Workspace({ email, onSignOut }: { email: string; onSignOut: () => void 
             onReferencia={(sku, r) => void setReferencia(sku, r, email).catch((e: Error) => setError(`No se pudo guardar: ${e.message}`))} />
         )}
         {tab === 'dashboard' && result && (
-          <Dashboard client={client} data={vista?.dashboard ?? result.dashboard} sel={marcasVigentes} rows={result.compras.rows} edits={edits} />
+          <Dashboard client={client} data={vista?.dashboard ?? result.dashboard} sel={marcasVigentes} etiqueta={etiquetaFiltro} rows={result.compras.rows} edits={edits} />
         )}
-        {(tab === 'clientes' || tab === 'zonas') && result && (
+        {(tab === 'clientes' || tab === 'zonas' || tab === 'representantes') && result && (
           (vista ?? result)[tab]
             ? <Seguimiento key={tab} kind={tab} data={(vista ?? result)[tab]!} client={client} marcas={marcasVigentes} />
-            : <div className="empty-state">Las ventas cargadas no traen {tab === 'clientes' ? 'clientes' : 'zonas (columna «Representante del cliente»)'}.</div>
+            : <div className="empty-state">{marcasVigentes.length && result[tab] ? 'No hay ventas de las marcas o familias filtradas.' : SIN_DATOS[tab]}</div>
         )}
       </main>
 
