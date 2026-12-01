@@ -45,11 +45,23 @@ export interface ClienteRow extends SeguimientoRow {
   zona: string
 }
 
-export interface ZonaRow extends SeguimientoRow {
-  zona: string
+/** Métricas de un grupo de clientes (zona o representante). */
+export interface GrupoRow extends SeguimientoRow {
   clientesTotales: number
   clientesActivos: number
   ventaMediaCliente: number
+}
+
+export interface ZonaRow extends GrupoRow {
+  zona: string
+  /** Representantes de comisión con ventas en la zona, de mayor a menor importe. */
+  representantes: string[]
+}
+
+export interface RepresentanteRow extends GrupoRow {
+  representante: string
+  /** Zonas en las que vende, de mayor a menor importe. */
+  zonas: string[]
 }
 
 export interface SeguimientoResult<T> {
@@ -66,6 +78,13 @@ export function cleanZona(v: unknown): string {
   if (v === null || v === undefined) return 'Sin Zona'
   const s = String(v).trim()
   return s === '' || s === 'nan' || s === 'None' ? 'Sin Zona' : s
+}
+
+export const SIN_REPRESENTANTE = 'Sin Representante'
+
+export function cleanRep(v: string | null): string {
+  const s = v === null ? '' : v.trim()
+  return s === '' || s === 'nan' || s === 'None' ? SIN_REPRESENTANTE : s
 }
 
 /** Python ordena por número si la clave es numérica (código de cliente entero). */
@@ -232,25 +251,28 @@ export function buildClientesTable(ventas: Venta[], asOf: Date): SeguimientoResu
   return { rows: out, end: core.end, anios: [core.year - 2, core.year - 1] }
 }
 
-export function buildZonasTable(ventas: Venta[], asOf: Date): SeguimientoResult<ZonaRow> | null {
-  const withZona = ventas.map((v) => ({ v, zona: cleanZona(v.zona), p: period(v.anio, v.mes) }))
-  const core = computeCore(withZona.map((r) => ({ key: r.zona, p: r.p, importe: r.v.importe })), asOf)
+/** Tabla de un agrupador de clientes (`build_zonas_table`): métricas comunes más clientes totales y activos. */
+function buildGrupoTable(
+  ventas: Venta[], asOf: Date, keyOf: (v: Venta) => string,
+): { rows: (GrupoRow & { key: string })[]; end: Period; year: number } | null {
+  const withKey = ventas.map((v) => ({ v, key: keyOf(v), p: period(v.anio, v.mes) }))
+  const core = computeCore(withKey.map((r) => ({ key: r.key, p: r.p, importe: r.v.importe })), asOf)
   if (!core) return null
   const last3 = new Set(periodRange(core.end - 2, core.end))
   const total = new Map<string, Set<string>>()
   const activos = new Map<string, Set<string>>()
-  for (const r of withZona) {
-    if (!total.has(r.zona)) total.set(r.zona, new Set())
-    total.get(r.zona)!.add(r.v.cliente)
+  for (const r of withKey) {
+    if (!total.has(r.key)) total.set(r.key, new Set())
+    total.get(r.key)!.add(r.v.cliente)
     if (r.v.importe > 0 && last3.has(r.p)) {
-      if (!activos.has(r.zona)) activos.set(r.zona, new Set())
-      activos.get(r.zona)!.add(r.v.cliente)
+      if (!activos.has(r.key)) activos.set(r.key, new Set())
+      activos.get(r.key)!.add(r.v.cliente)
     }
   }
-  const out = rank(core.cores).map((c): ZonaRow => {
+  const rows = rank(core.cores).map((c) => {
     const act = activos.get(c.key)?.size ?? 0
     return {
-      zona: c.key,
+      key: c.key,
       clientesTotales: total.get(c.key)?.size ?? 0,
       clientesActivos: act,
       ventaMediaCliente: act > 0 ? c.base.ytd / act : 0,
@@ -258,7 +280,53 @@ export function buildZonasTable(ventas: Venta[], asOf: Date): SeguimientoResult<
       ...c.rank,
     }
   })
-  return { rows: out, end: core.end, anios: [core.year - 2, core.year - 1] }
+  return { rows, end: core.end, year: core.year }
+}
+
+const hasRep = (ventas: Venta[]) => ventas.some((v) => v.repComision !== null)
+
+/**
+ * Para cada valor de `de`, los valores de `a` con ventas en él, de mayor a menor importe
+ * (empate: por nombre). No incluye «Sin Zona» ni «Sin Representante» (`relacionados`).
+ */
+export function relacionados(ventas: Venta[], de: (v: Venta) => string, a: (v: Venta) => string, excluir: string): Map<string, string[]> {
+  const tot = new Map<string, Map<string, KahanAcc>>()
+  for (const v of ventas) {
+    const b = a(v)
+    if (b === excluir) continue
+    const k = de(v)
+    let m = tot.get(k)
+    if (!m) tot.set(k, (m = new Map()))
+    let acc = m.get(b)
+    if (!acc) m.set(b, (acc = new KahanAcc()))
+    acc.add(v.importe)
+  }
+  const out = new Map<string, string[]>()
+  for (const [k, m] of tot) {
+    out.set(k, [...m.entries()].sort(([na, x], [nb, y]) => y.sum - x.sum || (na < nb ? -1 : na > nb ? 1 : 0)).map(([n]) => n))
+  }
+  return out
+}
+
+const zonaOf = (v: Venta) => cleanZona(v.zona)
+const repOf = (v: Venta) => cleanRep(v.repComision)
+
+export function buildZonasTable(ventas: Venta[], asOf: Date): SeguimientoResult<ZonaRow> | null {
+  const g = buildGrupoTable(ventas, asOf, zonaOf)
+  if (!g) return null
+  const reps = hasRep(ventas) ? relacionados(ventas, zonaOf, repOf, SIN_REPRESENTANTE) : new Map<string, string[]>()
+  const rows = g.rows.map(({ key, ...r }): ZonaRow => ({ zona: key, representantes: reps.get(key) ?? [], ...r }))
+  return { rows, end: g.end, anios: [g.year - 2, g.year - 1] }
+}
+
+/** Igual que zonas, agrupando por «Representante Comisión». null si las ventas no traen esa columna. */
+export function buildRepresentantesTable(ventas: Venta[], asOf: Date): SeguimientoResult<RepresentanteRow> | null {
+  if (!hasRep(ventas)) return null
+  const g = buildGrupoTable(ventas, asOf, repOf)
+  if (!g) return null
+  const zonas = relacionados(ventas, repOf, zonaOf, 'Sin Zona')
+  const rows = g.rows.map(({ key, ...r }): RepresentanteRow => ({ representante: key, zonas: zonas.get(key) ?? [], ...r }))
+  return { rows, end: g.end, anios: [g.year - 2, g.year - 1] }
 }
 
 export interface SkuDriver {

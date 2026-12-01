@@ -120,4 +120,17 @@ describe.skipIf(!RUN)('firestore.rules', () => {
       await assertFails(getDoc(doc(as(who), 'ajustes', 'articulos')))
     }
   })
+
+  it('familias por marca: solo el mapa de familias, firmado por quien escribe', async () => {
+    const db = as(OK)
+    const ok = { familias: { MARCA1: 'Outdoor' }, actualizadoPor: OK, actualizadoEn: serverTimestamp() }
+    await assertSucceeds(setDoc(doc(db, 'ajustes', 'marcas'), ok))
+    await assertSucceeds(getDoc(doc(db, 'ajustes', 'marcas')))
+    await assertFails(setDoc(doc(db, 'ajustes', 'marcas'), { ...ok, actualizadoPor: 'otro@athenaiberica.es' }))
+    await assertFails(setDoc(doc(db, 'ajustes', 'marcas'), { ...ok, temporada: {} }))
+    await assertFails(setDoc(doc(db, 'ajustes', 'marcas'), { ...ok, familias: 'Outdoor' }))
+    for (const who of [NO_LISTA, OTRO_DOMINIO, null]) {
+      await assertFails(getDoc(doc(as(who), 'ajustes', 'marcas')))
+    }
+  })
 })

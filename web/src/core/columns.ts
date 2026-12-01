@@ -47,6 +47,10 @@ export const REQUIRED_STOCK_COLUMNS: Record<string, readonly string[]> = {
   'En Tránsito': ['En Tránsito', 'En Transito'],
 }
 
+/** Columna opcional del representante que cobra la comisión (distinto del representante del cliente, que es la zona). */
+export const REP_COMISION_ALIASES = ['Representante Comisión', 'Representante Comision', 'Representante_Comision',
+  'Representante de Comisión', 'Representante de Comision']
+
 const ZONA_ALIASES = [
   'representante del cliente', 'representantedelcliente', 'representante cliente', 'representante',
   'zona', 'zona cliente', 'zona_cliente', 'zona del cliente', 'comercial', 'vendedor', 'delegado',
@@ -149,6 +153,8 @@ export interface Venta {
   margenRaw: number
   /** Valor crudo de la columna de zona, o null si no hay columna o celda vacía. */
   zona: unknown
+  /** «Representante Comisión», o null si no hay columna o celda vacía. */
+  repComision: string | null
   /** Día del mes de la factura, si el fichero trae fecha; null si no. */
   dia: number | null
 }
@@ -251,6 +257,8 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
   const zonaCol = zonaNorm ? vh.original(zonaNorm) : null
   const fechaNorm = findColumn(vHeaders, FECHA_ALIASES)
   const fechaCol = fechaNorm ? vh.original(fechaNorm) : null
+  const repNorm = findColumn(vHeaders, REP_COMISION_ALIASES)
+  const repCol = repNorm ? vh.original(repNorm) : null
 
   const ventas: Venta[] = []
   for (const r of ventasRaw) {
@@ -269,6 +277,7 @@ export function buildDatasets(raw: RawDatasets, overrides: ColumnOverrides = {},
       unidades: toNumber0(r[vc['Unidades Venta']]),
       margenRaw: toNumber(r[vc['Margen']]),
       zona: zonaCol ? (isBlank(r[zonaCol]) ? null : r[zonaCol]) : null,
+      repComision: repCol ? textOf(r[repCol]) : null,
       dia: fechaCol ? diaDe(r[fechaCol], r[vc['Año Factura']], r[vc['Mes Factura']]) : null,
     })
   }

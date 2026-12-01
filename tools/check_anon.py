@@ -13,7 +13,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 SENSITIVE = {
     '1 - Estadistica de ventas.xlsx': ['Artículo', 'Cliente', 'Nombre Cliente', 'Clave 1',
-                                       'Descripción Artículo', 'Representante del cliente'],
+                                       'Descripción Artículo', 'Representante del cliente', 'Representante Comisión'],
     '2 - Consulta Stock.xlsx': ['Artículo', 'Descripción', 'Referencia', 'Almacén', 'EAN13', 'Referencia Etiquetas'],
     '4 - Listado Inventario.xlsx': ['Empresa', 'Almacén', 'Clave 1', 'Código Artículo',
                                     'Descripción Artículo', 'Referencia'],

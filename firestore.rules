@@ -68,10 +68,16 @@ service cloud.firestore {
     }
 
     // Ajustes por artículo (modo de temporada y artículo de referencia), compartidos.
+    // Y familia de cada marca (2 wheels, Sportech, Outdoor) en `ajustes/marcas`.
     match /ajustes/{doc} {
       allow read: if autorizado();
-      allow write: if autorizado() && doc == 'articulos'
-        && request.resource.data.keys().hasOnly(['temporada', 'referencias', 'actualizadoPor', 'actualizadoEn'])
+      allow write: if autorizado() && (
+        (doc == 'articulos'
+          && request.resource.data.keys().hasOnly(['temporada', 'referencias', 'actualizadoPor', 'actualizadoEn']))
+        || (doc == 'marcas'
+          && request.resource.data.keys().hasOnly(['familias', 'actualizadoPor', 'actualizadoEn'])
+          && request.resource.data.familias is map
+          && request.resource.data.familias.size() <= 5000))
         && request.resource.data.actualizadoPor == correo();
     }
 

@@ -13,8 +13,8 @@ import type { Edits } from './Pedidos'
 const corto = (p: number) => `${fmtPeriod(p).slice(0, 3)} ${String(Math.floor(p / 12)).slice(2)}`
 const compacto = new Intl.NumberFormat('es-ES', { notation: 'compact', maximumFractionDigits: 1 })
 
-export function Dashboard({ client, data, sel, rows, edits }: {
-  client: EngineClient; data: DashboardData; sel: string[]; rows: CompraRow[]; edits: Edits
+export function Dashboard({ client, data, sel, etiqueta, rows, edits }: {
+  client: EngineClient; data: DashboardData; sel: string[]; etiqueta: string; rows: CompraRow[]; edits: Edits
 }) {
   const [medida, setMedida] = useState<'importe' | 'unidades'>('importe')
   const [error, setError] = useState<string | null>(null)
@@ -73,7 +73,7 @@ export function Dashboard({ client, data, sel, rows, edits }: {
   return (
     <section className="dashboard">
       <div className="toolbar">
-        {sel.length > 0 && <span className="chip chip-filtro">{sel.length === 1 ? sel[0] : `${sel.length} marcas`}</span>}
+        {sel.length > 0 && <span className="chip chip-filtro">{etiqueta}</span>}
         <span className="muted small">
           Fecha de corte: último mes cerrado, <b>{fmtPeriod(c)}</b>. Las comparaciones son siempre entre periodos iguales.
         </span>

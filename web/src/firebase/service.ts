@@ -13,6 +13,7 @@ import {
   type Firestore,
 } from 'firebase/firestore'
 import type { Referencia } from '../core/compras'
+import { isFamilia, type Familia } from '../core/familias'
 import type { SeasonalMode } from '../core/forecast'
 import type { EncodedMonth, MonthSummary } from '../core/historico'
 import { ALLOWED_DOMAIN, firebaseConfig, USE_EMULATOR } from './config'
@@ -299,5 +300,28 @@ export async function setReferencia(sku: string, ref: Referencia | null, email: 
   await setDoc(ajustesRef(), {
     referencias: { [sku]: ref ?? deleteField() },
     actualizadoPor: normalizeEmail(email), actualizadoEn: serverTimestamp(),
+  }, { merge: true })
+}
+
+// ---------------------------------------------------------------------------
+// Familia de cada marca (2 wheels, Sportech, Outdoor), compartida.
+// Documento `ajustes/marcas` con el mapa `familias` indexado por marca.
+// ---------------------------------------------------------------------------
+
+const marcasRef = () => doc(init().db, 'ajustes', 'marcas')
+
+/** Escucha las familias por marca en tiempo real. */
+export function onFamilias(cb: (f: Record<string, Familia>) => void, onError?: (e: Error) => void): () => void {
+  return onSnapshot(marcasRef(), (snap) => {
+    const raw = ((snap.data() ?? {}).familias ?? {}) as Record<string, unknown>
+    cb(Object.fromEntries(Object.entries(raw).filter((e): e is [string, Familia] => isFamilia(e[1]))))
+  }, (e) => onError?.(e))
+}
+
+/** Asigna (o quita, con null) la familia de varias marcas a la vez. */
+export async function setFamilias(cambios: Record<string, Familia | null>, email: string): Promise<void> {
+  const familias = Object.fromEntries(Object.entries(cambios).map(([m, f]) => [m, f ?? deleteField()]))
+  await setDoc(marcasRef(), {
+    familias, actualizadoPor: normalizeEmail(email), actualizadoEn: serverTimestamp(),
   }, { merge: true })
 }
